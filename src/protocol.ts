@@ -83,7 +83,47 @@ export const DepRepo = type({
   baseurl: "string",
   "gpgkey?": "string",
 });
-export const DependencyEntry = DepPkg.or(DepPkgFile).or(DepRepo);
+// A kernel parameter, now and at boot (ADR 0014 §1) — e.g. Rocky's docker
+// needs net.ipv4.ip_forward, which its nftables backend does not raise.
+export const DepSysctl = type({
+  kind: "'dep.sysctl'",
+  key: "string",
+  value: "string",
+});
+// Credentials for one registry: what a docker config.json `auths` entry is
+// generated from (ADR 0014 §5).
+export const RegistryAuthBasic = type({
+  kind: "'auth.basic'",
+  username: "string",
+  password: "string",
+});
+export const RegistryAuthToken = type({
+  kind: "'auth.token'",
+  token: "string",
+});
+export const RegistryAuth = RegistryAuthBasic.or(RegistryAuthToken);
+// Pull `registry`'s images through `mirror` (docker only; ADR 0014 §1).
+// Several are tried in order, the registry itself stays the last fallback.
+export const DepDockerMirror = type({
+  kind: "'dep.docker.mirror'",
+  registry: "string",
+  mirror: "string",
+  "auth?": RegistryAuth,
+});
+// daemon.json keys as they are — what the distro needs (docker only).
+export const DockerDaemonValue = type("string|number|boolean|string[]");
+export const DepDockerDaemon = type({
+  kind: "'dep.docker.daemon'",
+  settings: { "[string]": DockerDaemonValue },
+});
+// The IR carries every kind under any name; which kinds an abstract name
+// accepts is the author's type (src/types/host.ts) and the runtime's check
+// (fabric/hostos.py) — a predicate cannot reach the JSON Schema.
+export const DependencyEntry = DepPkg.or(DepPkgFile)
+  .or(DepRepo)
+  .or(DepSysctl)
+  .or(DepDockerMirror)
+  .or(DepDockerDaemon);
 // Per-host overrides of the runtime's distro translation, keyed by the
 // ABSTRACT dependency name (ovn, traceroute, docker, ...).
 export const DependencyOverrides = type({
@@ -931,6 +971,13 @@ export function buildJsonSchema(): Record<string, unknown> {
     DepPkg: shape(DepPkg),
     DepPkgFile: shape(DepPkgFile),
     DepRepo: shape(DepRepo),
+    DepSysctl: shape(DepSysctl),
+    RegistryAuthBasic: shape(RegistryAuthBasic),
+    RegistryAuthToken: shape(RegistryAuthToken),
+    RegistryAuth: shape(RegistryAuth),
+    DepDockerMirror: shape(DepDockerMirror),
+    DockerDaemonValue: shape(DockerDaemonValue),
+    DepDockerDaemon: shape(DepDockerDaemon),
     DependencyEntry: shape(DependencyEntry),
     DependencyOverrides: shape(DependencyOverrides),
     HostReconcile: shape(HostReconcile),

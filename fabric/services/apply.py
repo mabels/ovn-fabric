@@ -47,7 +47,7 @@ from protocol.hydrate import hydrate_nodes
 from raw_reconciler.natural_key import all_keys
 from raw_reconciler.owners import OVN_FABRIC, mark_host, ours
 from runtime import generated as rg
-from runtime.message import BodySpec, ProtocolError, plain, register_bodies
+from runtime.message import BodySpec, ProtocolError, hydrate_part, plain, register_bodies
 from runtime.peer import Call, Peer, RemoteError
 from runtime.service import Service
 from runtime.transport import Closed
@@ -70,7 +70,7 @@ from ..desired import (
     missing_nodes,
     step_state,
 )
-from ..hostos import HostOsError, resolve_host_os
+from ..hostos import ConfigEntry, HostOsError, resolve_host_os
 from ..lifecycle import LifecycleAction, resolve
 from ..plan import PlanError, plan_operations, plan_units
 from ..supervise import POLL, SETTLE, Supervisor, docker_states, watch_docker
@@ -604,8 +604,7 @@ class Apply:
                 kind="AbstractDepsReq",
                 packageManager=g.PackageManager(target.package_manager),
                 deps=[
-                    g.AbstractDepSpec(name=name, systemDeps=target.system_deps(name))
-                    for name in names
+                    _dep_spec(name, target.system_deps(name), target.config(name)) for name in names
                 ],
                 repositories=repositories or None,
             ),
@@ -1500,3 +1499,17 @@ def service(
     client: Callable[[], Awaitable[Peer]], host: str | None = None, state_root: str | None = None
 ) -> Service:
     return Apply(client, host, state_root).service()
+
+
+def _dep_spec(
+    name: str, system_deps: list[str] | None, config: list[ConfigEntry]
+) -> g.AbstractDepSpec:
+    """One abstract dependency as the request carries it: its config
+    entries are the IR's, on the wire as fabric's own (same shape)."""
+    raw: dict[str, object] = {"name": name}
+    if system_deps is not None:
+        raw["systemDeps"] = system_deps
+    if config:
+        raw["config"] = [plain(entry) for entry in config]
+    spec: g.AbstractDepSpec = hydrate_part(g.AbstractDepSpec, raw)
+    return spec

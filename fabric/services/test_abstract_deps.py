@@ -15,7 +15,9 @@ from runtime.transport import connect
 
 from .. import generated as g
 from .abstract_deps import AbstractDeps
+from .dep_config import DAEMON_JSON
 from .sysdeps import SystemDeps
+from .test_dep_config import FakeHost
 from .test_sysdeps import FakeApt, FakeSleep, _stamp
 
 READY, FAILED, TIMEOUT = g.SystemDepState.ready, g.SystemDepState.failed, g.SystemDepState.timeout
@@ -260,6 +262,57 @@ class ServicesTest(unittest.TestCase):
                 res = await client.ask(_by_name("ovs"), timeout=5)
             self.assertEqual(res.body.deps[0].state, READY)
             self.assertEqual(systemd.started, [])  # Debian starts them on install
+
+        asyncio.run(run())
+
+
+class ConfigPhaseTest(unittest.TestCase):
+    def test_config_is_made_true_before_the_packages_and_counts_for_the_state(self) -> None:
+        async def run() -> None:
+            host = FakeHost()
+            runtime = Runtime()
+            apt = FakeApt()
+            runtime.register(
+                SystemDeps([apt], stamp=_stamp(0), sleep=FakeSleep()).service(),
+                AbstractDeps(runtime.client, systemd=FakeSystemd(), host=host).service(),
+            )
+            stop = asyncio.Event()
+            address = f"mem://config-{id(runtime)}"
+            server = asyncio.create_task(runtime.serve(address, stop))
+            await asyncio.sleep(0)
+            client = Peer(await connect(address), "test")
+            reader = asyncio.create_task(client.run())
+            mirror = g.DepDockerMirror(
+                kind="dep.docker.mirror", registry="docker.io", mirror="https://mirror.gcr.io"
+            )
+            other = g.DepDockerMirror(kind="dep.docker.mirror", registry="quay.io", mirror="m")
+            try:
+                res = await client.ask(
+                    g.AbstractDepsReq(
+                        kind="AbstractDepsReq",
+                        packageManager=g.PackageManager.apt,
+                        deps=[
+                            g.AbstractDepSpec(
+                                name="docker", systemDeps=["docker.io"], config=[mirror]
+                            ),
+                            g.AbstractDepSpec(name="ip", systemDeps=["iproute2"], config=[other]),
+                        ],
+                    ),
+                    timeout=5,
+                )
+            finally:
+                await client.close()
+                await reader
+                stop.set()
+                await server
+            docker, ip = res.body.deps
+            self.assertEqual(
+                [(d.dep, d.state) for d in docker.deps],
+                [("daemon.json", READY), ("docker.io", READY)],
+            )
+            self.assertEqual(docker.state, READY)
+            self.assertEqual(ip.state, FAILED)  # its config failed, its package did not
+            self.assertIn(DAEMON_JSON, host.writes)
 
         asyncio.run(run())
 

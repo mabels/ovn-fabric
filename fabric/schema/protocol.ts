@@ -8,7 +8,14 @@
 // `deno run -A fabric/schema/generate.ts`.
 
 import { type } from "arktype";
-import { DepRepo, IRNode, PackageManager } from "../../src/protocol.ts";
+import {
+  DepDockerDaemon,
+  DepDockerMirror,
+  DepRepo,
+  DepSysctl,
+  IRNode,
+  PackageManager,
+} from "../../src/protocol.ts";
 
 export const VersionReq = type({
   kind: "'VersionReq'",
@@ -169,13 +176,19 @@ export const DockerRunRes = type({
 
 // ── abstract dependencies (fabric/services/abstract_deps.py) ───────────────
 
+/** What a dependency needs configured before its packages — its pre
+ * phase (ADR 0014 §3): a sysctl, docker's daemon.json keys and mirrors. */
+export const DepConfigEntry = DepSysctl.or(DepDockerDaemon).or(DepDockerMirror);
+
 /** An abstract dependency ("ovn", "docker"). Without `systemDeps` the
  * service's own table says which system dependencies (apt packages) it
  * means; with them the request says so (e.g. the IR's per-host choice:
- * `ovn` on the central is ovn-central + ovn-host). */
+ * `ovn` on the central is ovn-central + ovn-host). `config` is made true
+ * before any package is installed. */
 export const AbstractDepSpec = type({
   name: "string",
   "systemDeps?": "string[]",
+  "config?": DepConfigEntry.array(),
 });
 
 /** Resolve these abstract dependencies: their system dependencies are

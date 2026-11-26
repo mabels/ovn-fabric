@@ -8,8 +8,15 @@
 
 import {
   buildJsonSchema,
+  DepDockerDaemon,
+  DepDockerMirror,
   DepRepo,
+  DepSysctl,
+  DockerDaemonValue,
   refNamedShapes,
+  RegistryAuth,
+  RegistryAuthBasic,
+  RegistryAuthToken,
   shape,
 } from "../../src/protocol.ts";
 import { generate } from "../../runtime/schema/generate.ts";
@@ -35,6 +42,7 @@ import {
   ContainerState,
   ContainerStatus,
   Decision,
+  DepConfigEntry,
   DepStatus,
   DirectoryStep,
   DockerContainer,
@@ -95,6 +103,14 @@ import {
 
 const shapes = refNamedShapes({
   DepRepo: shape(DepRepo),
+  DepSysctl: shape(DepSysctl),
+  RegistryAuthBasic: shape(RegistryAuthBasic),
+  RegistryAuthToken: shape(RegistryAuthToken),
+  RegistryAuth: shape(RegistryAuth),
+  DepDockerMirror: shape(DepDockerMirror),
+  DockerDaemonValue: shape(DockerDaemonValue),
+  DepDockerDaemon: shape(DepDockerDaemon),
+  DepConfigEntry: shape(DepConfigEntry),
   VersionReq: shape(VersionReq),
   VersionRes: shape(VersionRes),
   SystemDepState: shape(SystemDepState),

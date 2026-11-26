@@ -220,6 +220,50 @@ class ResolveHostOsTest(unittest.TestCase):
         self.assertEqual(target.system_deps("ovn"), ["ovn25.09-host"])
         self.assertEqual(target.repositories(), (repo,))
 
+    def test_rocky_docker_gets_its_config(self) -> None:
+        target = resolve_host_os(_declared(pt.Distro.rocky, "10.2"), abstract_names=["docker"])
+        self.assertEqual(
+            target.config("docker"),
+            [
+                pt.DepDockerDaemon(
+                    kind="dep.docker.daemon", settings={"firewall-backend": "nftables"}
+                ),
+                pt.DepSysctl(kind="dep.sysctl", key="net.ipv4.ip_forward", value="1"),
+            ],
+        )
+        self.assertEqual(target.system_deps("docker"), ["docker-ce"])  # config is no package
+
+    def test_ubuntu_docker_has_no_config(self) -> None:
+        target = resolve_host_os(_declared(pt.Distro.ubuntu), abstract_names=["docker"])
+        self.assertEqual(target.config("docker"), [])
+
+    def test_a_mirror_keeps_the_distro_packages_and_config(self) -> None:
+        mirror = pt.DepDockerMirror(
+            kind="dep.docker.mirror", registry="docker.io", mirror="https://mirror.gcr.io"
+        )
+        target = resolve_host_os(
+            _declared(pt.Distro.rocky, "10.2"), {"docker": [mirror]}, abstract_names=["docker"]
+        )
+        self.assertEqual(target.system_deps("docker"), ["docker-ce"])
+        self.assertEqual(target.config("docker")[0], mirror)  # the IR's first
+        self.assertEqual(len(target.config("docker")), 3)
+
+    def test_an_ir_daemon_key_replaces_the_distros_only_for_that_key(self) -> None:
+        ours = pt.DepDockerDaemon(
+            kind="dep.docker.daemon",
+            settings={"firewall-backend": "iptables", "live-restore": True},
+        )
+        target = resolve_host_os(
+            _declared(pt.Distro.rocky, "10.2"), {"docker": [ours]}, abstract_names=["docker"]
+        )
+        daemon = [e.settings for e in target.config("docker") if isinstance(e, pt.DepDockerDaemon)]
+        self.assertEqual(daemon, [{"firewall-backend": "iptables"}, {"live-restore": True}])
+
+    def test_a_docker_kind_under_another_name_is_refused(self) -> None:
+        mirror = pt.DepDockerMirror(kind="dep.docker.mirror", registry="docker.io", mirror="m")
+        with self.assertRaisesRegex(HostOsError, "belongs to 'docker', not 'ovn'"):
+            resolve_host_os(_declared(pt.Distro.ubuntu), {"ovn": [mirror]})
+
     def test_discovery_failure_keeps_the_declared_os(self) -> None:
         with mock.patch("fabric.hostos.discover_host_os", side_effect=HostOsError("no os-release")):
             target = resolve_host_os(pt.HostOs(distro=pt.Distro.ubuntu, version="24.04"))

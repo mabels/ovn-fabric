@@ -11,7 +11,11 @@
 import { IPAddress } from "jsr:@adviser/ipaddress@0.2.12";
 import type { IPv4 } from "./ip.ts";
 import type { IpNetSpec } from "./ipnet.ts";
-import type { InterfaceKind, WireguardInterfaceConfig } from "./types.ts";
+import type {
+  DepDockerMirror,
+  InterfaceKind,
+  WireguardInterfaceConfig,
+} from "./types.ts";
 
 /** The chassis: its name and the address ovn-fabric reaches it on. */
 export interface Chassis {
@@ -36,6 +40,10 @@ export interface Ifaces {
 export interface Context {
   readonly chassis: Chassis;
   readonly ifaces: Ifaces;
+  /** Where this context's hosts pull docker images from (ADR 0014) — e.g.
+   * CI through a registry mirror, past Docker Hub's rate limit. Absent:
+   * Docker Hub directly. */
+  readonly dockerMirrors?: readonly DepDockerMirror[];
 }
 
 /** The pool the transit cables are cut from (see transitBlocks). */

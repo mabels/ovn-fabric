@@ -1,7 +1,8 @@
 """Abstract dependencies: "ovn", "docker", … made ready through their
 system dependencies.
 
-    AbstractDepsReq { deps: [{name, systemDeps: [...]}], timeout? }
+    AbstractDepsReq { deps: [{name, systemDeps: [...], config: [...]}], timeout? }
+      → (each one's config made true first: its pre phase, dep_config.py)
       → (internal ResolveSystemDepsReq for all their system deps at once;
          its logs relayed)
       → AbstractDep { name, state, deps }   one per abstract dep, as it settles
@@ -36,6 +37,7 @@ from runtime.service import Service
 
 from .. import generated as g
 from ..hostos import ABSTRACT_DEPS, fallback_system_deps
+from .dep_config import ConfigHost, SystemHost, apply_config
 
 BODIES = {
     "AbstractDepsReq": BodySpec(g.AbstractDepsReq, "request"),
@@ -94,11 +96,13 @@ class AbstractDeps:
         table: Mapping[str, Mapping[str, list[str]]] = SYSTEM_DEPS,
         services: Mapping[str, Mapping[str, list[str]]] = SERVICES,
         systemd: ServiceManager | None = None,
+        host: ConfigHost | None = None,
     ) -> None:
         self._client = client  # the runtime's internal connection, to ask sysdeps
         self._table = table
         self._services = services
         self._systemd: ServiceManager = systemd if systemd is not None else Systemd()
+        self._host: ConfigHost = host if host is not None else SystemHost()
 
     def service(self) -> Service:
         return Service(
@@ -115,6 +119,12 @@ class AbstractDeps:
         settled: dict[str, g.DepStatus] = {}
         announced: dict[str, g.AbstractDepStatus] = {}
         wanted: dict[str, list[str]] = {}
+        configured: dict[str, list[g.DepStatus]] = {}
+        for spec in req.deps:  # the pre phase: before any package
+            if spec.config:
+                configured[spec.name] = await apply_config(
+                    spec.config, self._host, call.log, call.report
+                )
         for spec in req.deps:
             deps = spec.systemDeps
             if deps is None:
@@ -142,7 +152,7 @@ class AbstractDeps:
             for name, deps in wanted.items():
                 if name in announced or not all(dep in settled for dep in deps):
                     continue
-                statuses = [settled[dep] for dep in deps]
+                statuses = [*configured.get(name, []), *(settled[dep] for dep in deps)]
                 if _state(statuses) is g.SystemDepState.ready:
                     statuses += await self._start_services(call, manager, name)
                 status = announced[name] = g.AbstractDepStatus(

@@ -73,6 +73,14 @@ function test(): Context {
       wanCableModem: vlan(1101),
       wanWireless: vlan(1102),
     },
+    // CI starts many hosts at once: pull through GCP's Docker Hub mirror.
+    // A private mirror adds
+    //   auth: { kind: "auth.basic", username: "<<user>>", password: "<<password>>" }
+    dockerMirrors: [{
+      kind: "dep.docker.mirror",
+      registry: "docker.io",
+      mirror: "https://mirror.gcr.io",
+    }],
   };
 }
 

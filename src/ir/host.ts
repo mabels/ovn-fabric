@@ -2,7 +2,7 @@
 
 import type { NetworkDefinition } from "../define.ts";
 import type { InfraHostNode } from "../protocol.ts";
-import type { Host } from "../types.ts";
+import type { DockerDependencyEntry, Host } from "../types.ts";
 import { serviceNodes } from "./workloads.ts";
 
 // ── infra.host ───────────────────────────────────────────────────────
@@ -83,6 +83,24 @@ export function hostDependencies(
   return [...deps];
 }
 
+type IrDependencyEntry = NonNullable<
+  InfraHostNode["data"]["dependencyOverrides"]
+>[string][number];
+
+/** One override entry as the IR carries it: a mutable copy (daemon.json
+ * list values included). */
+function entryToIR(entry: DockerDependencyEntry): IrDependencyEntry {
+  if (entry.kind !== "dep.docker.daemon") return { ...entry };
+  return {
+    kind: entry.kind,
+    settings: Object.fromEntries(
+      Object.entries(entry.settings).map((
+        [key, value],
+      ) => [key, Array.isArray(value) ? [...value] : value]),
+    ),
+  };
+}
+
 export function hostToIR(
   host: Host,
   dependencies: readonly string[],
@@ -110,9 +128,9 @@ export function hostToIR(
       ...(overrides
         ? {
           dependencyOverrides: Object.fromEntries(
-            Object.entries(overrides).map((
+            Object.entries(overrides).flatMap((
               [name, entries],
-            ) => [name, [...entries]]),
+            ) => entries ? [[name, entries.map(entryToIR)]] : []),
           ),
         }
         : {}),

@@ -141,9 +141,10 @@ export interface HostOs {
  * no longer declares it. */
 export type PackageManager = "apt" | "dnf";
 
-/** One concrete dependency a host's abstract name translates to, either a
- * package its manager installs (optionally at a version) or a package file
- * already on the host. */
+/** One concrete dependency a host's abstract name translates to: a
+ * package its manager installs (optionally at a version), a package file
+ * already on the host, a repository, or a kernel parameter. Any abstract
+ * name accepts these. */
 export type DependencyEntry =
   | {
     readonly kind: "dep.pkg";
@@ -160,7 +161,84 @@ export type DependencyEntry =
     readonly id: string;
     readonly baseurl: string;
     readonly gpgkey?: string;
-  };
+  }
+  | DepSysctl;
+
+/** A kernel parameter, now and at boot (`sysctl -w` + sysctl.d). */
+export interface DepSysctl {
+  readonly kind: "dep.sysctl";
+  readonly key: string; // "net.ipv4.ip_forward"
+  readonly value: string; // "1"
+}
+
+/** Credentials for one registry — what a docker config.json `auths`
+ * entry is generated from (ADR 0014 §5). */
+export type RegistryAuth =
+  | {
+    readonly kind: "auth.basic";
+    readonly username: string;
+    readonly password: string;
+  }
+  | { readonly kind: "auth.token"; readonly token: string };
+
+/** Pull `registry`'s images through `mirror`. Several are tried in order;
+ * the registry itself stays the last fallback. Merged into daemon.json's
+ * `registry-mirrors`, which mirrors docker.io only (ADR 0014 §4). */
+export interface DepDockerMirror {
+  readonly kind: "dep.docker.mirror";
+  readonly registry: string; // "docker.io"
+  readonly mirror: string; // "https://mirror.gcr.io"
+  readonly auth?: RegistryAuth;
+}
+
+/** daemon.json keys as they are, merged into the host's file. */
+export interface DepDockerDaemon {
+  readonly kind: "dep.docker.daemon";
+  readonly settings: Readonly<
+    Record<string, string | number | boolean | readonly string[]>
+  >;
+}
+
+/** What the docker dependency accepts: everything any name does, plus
+ * its own config. */
+export type DockerDependencyEntry =
+  | DependencyEntry
+  | DepDockerMirror
+  | DepDockerDaemon;
+
+/** The abstract names the runtime translates (fabric/hostos.py's
+ * DISTRO_DEPS and PLATFORM_DEPS). */
+export type KnownDependency =
+  | "arp"
+  | "dhclient"
+  | "dhcpcd"
+  | "docker"
+  | "ip"
+  | "iptables"
+  | "nftables"
+  | "ovn"
+  | "ovn-central"
+  | "ovs"
+  | "ping"
+  | "platform"
+  | "python"
+  | "traceroute"
+  | "wireguard";
+
+/** Per abstract name, what its entries may be: docker adds its own kinds,
+ * every other known name takes DependencyEntry only — a
+ * `dep.docker.mirror` under `ovn` does not type-check. */
+type EntriesOf<N extends KnownDependency> = N extends "docker"
+  ? DockerDependencyEntry
+  : DependencyEntry;
+
+/** Concrete replacements for (and additions to) the distro translation,
+ * by abstract dependency name. A name outside KnownDependency is typed
+ * loosely (TypeScript cannot exclude the known keys from an index
+ * signature); the runtime rejects docker kinds anywhere but `docker`. */
+export type DependencyOverrides =
+  & { readonly [N in KnownDependency]?: readonly EntriesOf<N>[] }
+  & { readonly [name: string]: readonly DockerDependencyEntry[] | undefined };
 
 export interface Host {
   readonly name: string;
@@ -176,9 +254,7 @@ export interface Host {
   /** Concrete replacements for the distro translation, by abstract
    * dependency name (`ovn`, `traceroute`, `docker`, ...). The runtime
    * installs these instead of what the distro table would choose. */
-  readonly dependencyOverrides?: Readonly<
-    Record<string, readonly DependencyEntry[]>
-  >;
+  readonly dependencyOverrides?: DependencyOverrides;
   readonly monitoring?: HostMonitoring;
   /** What the runtime's reconcile leaves alone on this host — see
    * HostReconcile. */
@@ -202,9 +278,7 @@ export interface HostReconcile {
 export interface HostSpec {
   readonly name: string;
   readonly os?: HostOs;
-  readonly dependencyOverrides?: Readonly<
-    Record<string, readonly DependencyEntry[]>
-  >;
+  readonly dependencyOverrides?: DependencyOverrides;
   readonly ovn?: OvnHostConfig;
   readonly monitoring?: HostMonitoring;
   readonly reconcile?: HostReconcile;

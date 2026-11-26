@@ -77,6 +77,11 @@ export const network = defineNetwork(secrets.names.network, (net) => {
     user: "root",
     ovn: { role: { kind: "central" } },
     reconcile: { hostInterfaces: ["host"] },
+    // Docker's own config is an entry of the docker dependency (ADR 0014):
+    // the images stay `traefik:v3`, the host pulls them through the mirror.
+    ...(secrets.dockerMirrors
+      ? { dependencyOverrides: { docker: secrets.dockerMirrors } }
+      : {}),
   });
 
   // ── wans: scope `internet` ─────────────────────────────────────────────

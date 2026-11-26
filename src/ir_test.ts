@@ -30,6 +30,7 @@ import { IpNet, toAddr } from "./ipnet.ts";
 import { deriveEndpointName } from "./router-endpoints.ts";
 import type {
   CollisionDomain,
+  DependencyOverrides,
   DnsProvider,
   OvnRouterEndpoint,
   Platform,
@@ -1558,6 +1559,57 @@ Deno.test("hostToIR: carries dependency overrides by abstract name", () => {
       },
     ],
   });
+});
+
+// Docker's own config (ADR 0014) is an entry of the docker dependency: a
+// mirror and daemon.json keys ride the IR as they are written.
+Deno.test("hostToIR: carries docker config entries", () => {
+  const network = defineNetwork("test-net", (net) => {
+    net.localHost({
+      name: "chassis-1",
+      dependencyOverrides: {
+        docker: [
+          {
+            kind: "dep.docker.mirror",
+            registry: "docker.io",
+            mirror: "https://mirror.gcr.io",
+            auth: { kind: "auth.basic", username: "u", password: "p" },
+          },
+          {
+            kind: "dep.docker.daemon",
+            settings: { "live-restore": true, "dns": ["192.0.2.53"] },
+          },
+          { kind: "dep.sysctl", key: "net.ipv4.ip_forward", value: "1" },
+        ],
+      },
+    });
+    return {};
+  });
+
+  const hostNode = node(pinnedIR(network), "host:chassis-1");
+  assertEquals(hostNode.data["dependencyOverrides"], {
+    docker: [
+      {
+        kind: "dep.docker.mirror",
+        registry: "docker.io",
+        mirror: "https://mirror.gcr.io",
+        auth: { kind: "auth.basic", username: "u", password: "p" },
+      },
+      {
+        kind: "dep.docker.daemon",
+        settings: { "live-restore": true, "dns": ["192.0.2.53"] },
+      },
+      { kind: "dep.sysctl", key: "net.ipv4.ip_forward", value: "1" },
+    ],
+  });
+});
+
+Deno.test("dependencyOverrides: docker's kinds only under docker", () => {
+  const overrides: DependencyOverrides = {
+    // @ts-expect-error a mirror is docker's, not ovn's
+    ovn: [{ kind: "dep.docker.mirror", registry: "docker.io", mirror: "m" }],
+  };
+  assertEquals(Object.keys(overrides), ["ovn"]);
 });
 
 // Flow export (2026-10-10): Host.monitoring.ipfix becomes the host's
