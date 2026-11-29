@@ -114,15 +114,15 @@ npx -p @adviser/ovn-fabric ovn-fabric generate-ir topology.ts    # emit the desi
 To put it onto a host, `apply` turns the topology into IR, deploys the runtime
 the package carries (`fabric.pex`) if the host doesn't run it yet, and applies
 the IR there, all over your own ssh. The host needs only `python3` ≥ 3.11
-(ADR 0016):
+(ADR 0016; options in [Deploying to a host](#deploying-to-a-host)):
 
 ```sh
 npx -p @adviser/ovn-fabric ovn-fabric apply topology.ts root@192.168.128.32
 npx -p @adviser/ovn-fabric ovn-fabric deploy root@192.168.128.32   # only the runtime
 ```
 
-A topology can take parameters from the run that loads it. Both commands
-accept a repeatable `--runtime key=val`, and the topology reads them — and
+A topology can take parameters from the run that loads it. `generate`,
+`generate-ir` and `apply` accept a repeatable `--runtime key=val`, and the topology reads them — and
 the process environment — through `runtime()`:
 
 ```ts
@@ -139,7 +139,50 @@ npx -p @adviser/ovn-fabric ovn-fabric generate-ir --runtime debug=1 topology.ts
 
 ## Deploying to a host
 
-From a checkout, `scripts/fabric-deploy.sh` does both steps over ssh: it
+**From the installed package** (npm or JSR, ADR 0016). The package carries
+the host runtime (`fabric.pex`). A host needs only `python3` ≥ 3.11; your
+machine needs only Node or Deno and OpenSSH (`ssh`, `scp`; Windows 10+ ships
+them). Keys, agents and `~/.ssh/config` work as usual.
+
+```sh
+# topology → IR here; deploy the runtime if the host doesn't run it yet; apply the IR
+npx -p @adviser/ovn-fabric ovn-fabric apply topology.ts root@HOST
+npx -p @adviser/ovn-fabric ovn-fabric apply topology.ts root@HOST --dry-run
+npx -p @adviser/ovn-fabric ovn-fabric apply --runtime ctx=test topology.ts root@HOST
+
+# only the runtime
+npx -p @adviser/ovn-fabric ovn-fabric deploy root@HOST
+
+# the same through JSR (fetches fabric.pex from jsr.io once, then caches it)
+deno run -A jsr:@adviser/ovn-fabric/cli apply topology.ts root@HOST
+```
+
+`apply` does, in order:
+
+1. builds the IR from the topology locally (as `generate-ir`);
+2. asks the host which runtime runs (`fabric version`) and deploys only if
+   it isn't this package's: it checks the host's `python3`, copies the PEX
+   with `scp` and runs `runtime-install` there (store by hash, restart,
+   rollback, see below);
+3. sends the IR to `fabric ir-apply run` on the host.
+
+| Option | `deploy` | `apply` | |
+| --- | --- | --- | --- |
+| `--port N` | ✓ | ✓ | the host's ssh port |
+| `--pex FILE` | ✓ | ✓ | deploy this PEX instead of the carried one (no hash check) |
+| `--force` | ✓ | ✓ | deploy even when the host already runs it |
+| `--runtime key=val` | | ✓ | topology parameters, repeatable |
+| `--dry-run` | | ✓ | describe what the run would do, change nothing |
+| `--host NAME` | | ✓ | which of the IR's hosts (default: the runtime's hostname) |
+| `--no-cleanup` | | ✓ | keep leftovers that are no longer in the IR |
+| `--wait-background` | | ✓ | wait for the run's background job (images, containers) |
+
+The PEX a release carries is checked against the hash the same version
+recorded (`src/pex_meta.ts`); a mismatch is refused. From a source checkout
+without a carried PEX, `deploy`/`apply` build one with `python3 -m fabric
+bundle`.
+
+**From a checkout**, `scripts/fabric-deploy.sh` does both steps over ssh: it
 deploys the runtime to the host, then runs a `fabric` command there with the
 IR on stdin:
 
