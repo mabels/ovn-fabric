@@ -177,7 +177,10 @@ jobs:
           work=$(mktemp -d)
           sed 's#"../src/mod.ts"#"jsr:@adviser/ovn-fabric"#' examples/minimal-topology.ts > "$work/topology.ts"
           cd "$work"
-          "$bin" --help
+          # cmd-ts ends every help with exit code 1: check the text instead.
+          help=$("$bin" --help 2>&1 || true)
+          echo "$help"
+          grep -q "deploy - " <<< "$help"
           "$bin" generate-ir topology.ts > ir.json
           grep -q '"kind": "infra.host"' ir.json
           if "$bin" deploy --host root@127.0.0.1 --port 1 > out.txt 2>&1; then
