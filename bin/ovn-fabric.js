@@ -69,8 +69,8 @@ const result = spawnSync(
     "run",
     "--allow-read",
     "--allow-env",
-    // deploy: the system's OpenSSH (src/remote.ts).
-    "--allow-run=ssh,scp",
+    // deploy: the system's OpenSSH (src/remote.ts); sh for --local.
+    "--allow-run=ssh,scp,sh",
     ...(writes.length > 0 ? [`--allow-write=${writes.join(",")}`] : []),
     "--minimum-dependency-age=0",
     moduleSpecifier,

@@ -161,6 +161,24 @@ started elsewhere", using the same two commands.
 `ssh` and `scp` are the system's OpenSSH (it ships with macOS, Linux and
 Windows 10+), so keys, agents and `~/.ssh/config` work as usual.
 
+### 4a. `prepare` and `--local` (2026-11-29)
+
+A router gets its packages over the very connection ovn-fabric replaces.
+`deploy --action prepare` (on the host: `fabric prepare`, fabric/prepare.py)
+resolves the abstract dependencies — repositories, packages, their config —
+and changes nothing on the network: without `--topology` every dependency
+ovn-fabric knows for the distro, with it only that host's. The request is
+the one a run's dependency step sends (shared code), and with the package
+state document (sysdeps) a run afterwards needs no package server.
+
+`deploy --local` runs the same steps on this machine (`sh -c` instead of
+ssh, a copy instead of scp) — for the binary run on the router itself:
+
+```sh
+./ovn-fabric deploy --local --action prepare      # with temporary internet
+./ovn-fabric deploy --local --topology topology.ts  # the switch, offline
+```
+
 ### 5. The source checkout keeps its own path
 
 Without a published `assets/fabric.pex` (a dev checkout), the CLI builds one

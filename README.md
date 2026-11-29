@@ -211,9 +211,10 @@ deno run -A jsr:@adviser/ovn-fabric/cli deploy --host root@ROUTER --topology top
 
 | Option | |
 | --- | --- |
-| `--host USER@HOST` | the router over ssh (required) |
+| `--host USER@HOST` | the router over ssh |
+| `--local` | this machine itself instead of `--host` (run as root on the router, e.g. with the binary) |
 | `--topology FILE` | the topology; without it, only the runtime |
-| `--action run\|create\|delete` | `run` (default): converge to the IR — create what is missing, remove the leftovers; `create`: only create; `delete`: rewind it |
+| `--action run\|create\|delete\|prepare` | `run` (default): converge to the IR — create what is missing, remove the leftovers; `create`: only create; `delete`: rewind it; `prepare`: install every dependency before the network changes (without `--topology`: all ovn-fabric knows), so a later `run` needs no package server |
 | `--runtime key=val` | topology parameters, repeatable |
 | `--chassis NAME` | which of the IR's hosts the router applies (default: its hostname) |
 | `--dry-run` | describe what the action would do, change nothing (the runtime is still deployed if needed) |

@@ -47,7 +47,7 @@ from protocol.hydrate import hydrate_nodes
 from raw_reconciler.natural_key import all_keys
 from raw_reconciler.owners import OVN_FABRIC, mark_host, ours
 from runtime import generated as rg
-from runtime.message import BodySpec, ProtocolError, hydrate_part, plain, register_bodies
+from runtime.message import BodySpec, ProtocolError, plain, register_bodies
 from runtime.peer import Call, Peer, RemoteError
 from runtime.service import Service
 from runtime.transport import Closed
@@ -70,9 +70,10 @@ from ..desired import (
     missing_nodes,
     step_state,
 )
-from ..hostos import DEFAULT_FIREWALL_STYLE, ConfigEntry, HostOsError, resolve_host_os
+from ..hostos import DEFAULT_FIREWALL_STYLE, HostOsError, resolve_host_os
 from ..lifecycle import LifecycleAction, resolve
 from ..plan import PlanError, plan_operations, plan_units
+from ..prepare import dependencies_request
 from ..supervise import POLL, SETTLE, Supervisor, docker_states, watch_docker
 
 log = logging.getLogger("fabric.apply")
@@ -565,14 +566,13 @@ class Apply:
             return self._result(info.hash, req, host, outcome, results, background)
 
     async def _deps(self, call: Call, nodes: list[pt.Model], host: str) -> str | None:
-        """Resolve the host's abstract dependencies; None when all are ready."""
+        """Resolve the host's abstract dependencies; None when all are ready.
+        The request is fabric/prepare.py's, as `fabric prepare --ir` sends it."""
         host_node = next(n for n in nodes if isinstance(n, pt.InfraHostNode) and n.key.host == host)
         names = [d["name"] for d in abstract_deps(host_node)]
         try:
-            target = resolve_host_os(
-                host_node.data.os,
-                host_node.data.dependencyOverrides,
-                names,
+            target, names, dep_req = dependencies_request(
+                names, host_node.data.os, host_node.data.dependencyOverrides
             )
         except HostOsError as exc:
             return f"cannot determine the host's OS: {exc}"
@@ -584,33 +584,12 @@ class Apply:
             f"{target.os.version or '-'} {platform} {target.package_manager}, "
             f"firewall {target.firewall_style.value}",
         )
-        for name in target.dependencies:
-            if name not in names:
-                names.append(name)
-        repos = target.repositories()
-        if repos:
-            await call.log("info", f"repositories: {', '.join(repo.id for repo in repos)}")
-        repositories = [
-            g.DepRepo(
-                kind=repo.kind,
-                id=repo.id,
-                baseurl=repo.baseurl,
-                gpgkey=repo.gpgkey,
+        if dep_req.repositories:
+            await call.log(
+                "info", f"repositories: {', '.join(repo.id for repo in dep_req.repositories)}"
             )
-            for repo in repos
-        ]
         client = await self._client()
-        request = await client.request(
-            g.AbstractDepsReq(
-                kind="AbstractDepsReq",
-                packageManager=g.PackageManager(target.package_manager),
-                deps=[
-                    _dep_spec(name, target.system_deps(name), target.config(name)) for name in names
-                ],
-                repositories=repositories or None,
-            ),
-            parent=call.req_id,
-        )
+        request = await client.request(dep_req, parent=call.req_id)
         async for event in request:  # its progress, as ours
             if isinstance(event.body, rg.LogMsg):
                 await call.emit(event.body)
@@ -1517,17 +1496,3 @@ def _firewall(nodes: list[pt.Model], host: str) -> pt.FirewallStyle:
     except HostOsError as exc:
         raise PlanError(f"firewall style: {exc}") from None
     return target.firewall_style
-
-
-def _dep_spec(
-    name: str, system_deps: list[str] | None, config: list[ConfigEntry]
-) -> g.AbstractDepSpec:
-    """One abstract dependency as the request carries it: its config
-    entries are the IR's, on the wire as fabric's own (same shape)."""
-    raw: dict[str, object] = {"name": name}
-    if system_deps is not None:
-        raw["systemDeps"] = system_deps
-    if config:
-        raw["config"] = [plain(entry) for entry in config]
-    spec: g.AbstractDepSpec = hydrate_part(g.AbstractDepSpec, raw)
-    return spec

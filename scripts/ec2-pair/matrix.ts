@@ -465,7 +465,9 @@ async function waitPublished(version: string): Promise<void> {
   const deadline = Date.now() + 5 * 60_000;
   for (;;) {
     const npm = await new Deno.Command("npm", {
-      args: ["view", `${PACKAGE}@${version}`, "version"],
+      // --prefer-online: a cached "not there yet" must not count (it would
+      // also be what the deploys' npx reads, minutes later: ETARGET).
+      args: ["view", "--prefer-online", `${PACKAGE}@${version}`, "version"],
       stdout: "piped",
       stderr: "null",
     }).output();
@@ -999,7 +1001,9 @@ const cmd = command({
           // check/deploy, IR, ir-apply run; the IR kept for debugging.
           const deployCmd = a.package !== undefined
             ? `cd ${shq(await ensureUserDir(a.package))} && ` +
-              `PATH=${shq(wrap.path)} npx --yes -p ${
+              `PATH=${
+                shq(wrap.path)
+              } npm_config_prefer_online=true npx --yes -p ${
                 shq(`${PACKAGE}@${a.package}`)
               } ovn-fabric deploy` +
               ` --host root@${info.tested.publicIpv4}` +

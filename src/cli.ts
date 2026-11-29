@@ -32,7 +32,14 @@ import { buildJsonSchema } from "./protocol.ts";
 import { buildRawJsonSchema } from "./raw.ts";
 import { localPex } from "./pex.ts";
 import { PEX_META } from "./pex_meta.ts";
-import { applyIr, deploy, expectRunning, type SshTarget } from "./remote.ts";
+import {
+  applyIr,
+  deploy,
+  expectRunning,
+  LOCAL,
+  prepareHost,
+  type SshTarget,
+} from "./remote.ts";
 import { parseRuntimeArgs, setRuntimeArgs } from "./runtime.ts";
 import type { NetworkDefinition } from "./define.ts";
 import type { Host, InterfaceKind } from "./types.ts";
@@ -414,7 +421,7 @@ const generatePytypes = command({
 // the host runs another one; with --topology, the IR built from it is then
 // handed to `fabric ir-apply <action>` there. ssh and scp are the system's,
 // so ~/.ssh/config, keys and agents work as usual.
-const ACTIONS = ["run", "create", "delete"] as const;
+const ACTIONS = ["run", "create", "delete", "prepare"] as const;
 
 /** A refused or missing PEX is an error message, not a stack trace. */
 async function reported(work: () => Promise<number>): Promise<void> {
@@ -435,8 +442,14 @@ const deployCmd = command({
   args: {
     host: option({
       long: "host",
-      type: string,
+      type: optional(string),
       description: "The host over ssh, e.g. root@192.0.2.10",
+    }),
+    local: flag({
+      long: "local",
+      type: boolean,
+      description: "This machine itself instead of a host over ssh " +
+        "(run as root on the router, e.g. with the ovn-fabric binary)",
     }),
     topology: option({
       long: "topology",
@@ -447,8 +460,10 @@ const deployCmd = command({
     action: option({
       long: "action",
       type: optional(oneOf(ACTIONS)),
-      description: "What the host does with the IR: run (converge to it, " +
-        "the default), create, or delete (rewind it)",
+      description: "What the host does: run (converge to the IR, the " +
+        "default), create, delete (rewind it), or prepare (install every " +
+        "dependency before the network changes — without --topology all " +
+        "ovn-fabric knows, with it what this host needs)",
     }),
     runtime: runtimeArgs,
     chassis: option({
@@ -503,9 +518,20 @@ const deployCmd = command({
   },
   handler: (a) =>
     reported(async () => {
+      const preparing = a.action === "prepare";
+      if (preparing) {
+        const runOnly = [
+          a.dryRun && "--dry-run",
+          a.noCleanup && "--no-cleanup",
+          a.waitBackground && "--wait-background",
+        ].filter((x): x is string => typeof x === "string");
+        if (runOnly.length > 0) {
+          throw new Error(`${runOnly.join(", ")}: not with --action prepare`);
+        }
+      }
       if (a.topology === undefined) {
         const irOnly = [
-          a.action !== undefined && "--action",
+          a.action !== undefined && !preparing && "--action",
           a.chassis !== undefined && "--chassis",
           a.dryRun && "--dry-run",
           a.noCleanup && "--no-cleanup",
@@ -516,6 +542,12 @@ const deployCmd = command({
         if (irOnly.length > 0) {
           throw new Error(`${irOnly.join(", ")}: needs --topology`);
         }
+      }
+      if ((a.host === undefined) === !a.local) {
+        throw new Error("give either --host USER@HOST or --local");
+      }
+      if (a.local && a.port !== undefined) {
+        throw new Error("--port: not with --local");
       }
       if (a.force && a.noDeploy) {
         throw new Error("--force and --no-deploy: choose one");
@@ -530,7 +562,9 @@ const deployCmd = command({
           await Deno.writeTextFile(a.saveIr, ir + "\n");
         }
       }
-      const host: SshTarget = a.port !== undefined
+      const host: SshTarget = a.host === undefined
+        ? LOCAL
+        : a.port !== undefined
         ? { target: a.host, port: a.port }
         : { target: a.host };
       const ready = a.noDeploy
@@ -539,7 +573,9 @@ const deployCmd = command({
           force: a.force,
           minPython: PEX_META.minPython,
         });
-      if (ready !== 0 || ir === undefined) return ready;
+      if (ready !== 0) return ready;
+      if (a.action === "prepare") return prepareHost(host, ir, a.chassis);
+      if (ir === undefined) return ready;
       return applyIr(host, ir, a.action ?? "run", {
         dryRun: a.dryRun,
         ...(a.chassis !== undefined ? { chassis: a.chassis } : {}),

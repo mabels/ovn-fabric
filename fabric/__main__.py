@@ -342,6 +342,61 @@ async def _abstract_deps(args: argparse.Namespace) -> int:
     return 0 if all(s.state is g.SystemDepState.ready for s in res.deps) else 1
 
 
+async def _prepare(args: argparse.Namespace) -> int:
+    """Every dependency present before the network changes (fabric/prepare.py):
+    all ovn-fabric knows, or what this host needs in an IR (--ir). Changes
+    nothing on the network; a run after it needs no package server."""
+    import socket
+
+    from protocol.hydrate import hydrate_nodes
+
+    from .hostos import HostOsError
+    from .prepare import all_names, dependencies_request, host_names
+
+    declared = None
+    overrides = None
+    if args.ir is None:
+        names = all_names()
+        scope = "every dependency ovn-fabric knows"
+    else:
+        try:
+            text = sys.stdin.read() if args.ir == "-" else Path(args.ir).read_text()
+            raw = json.loads(text)
+            nodes = hydrate_nodes(raw if isinstance(raw, list) else raw["collection"])
+            host = args.host or socket.gethostname()
+            names, node = host_names(nodes, host)
+        except (OSError, ValueError, KeyError, LookupError) as exc:
+            print(f"error: --ir: {exc}", file=sys.stderr)
+            return 2
+        declared, overrides = node.data.os, node.data.dependencyOverrides
+        scope = f"what host {host} needs in the IR"
+    try:
+        target, names, req = dependencies_request(names, declared, overrides, args.timeout)
+    except HostOsError as exc:
+        print(f"error: cannot determine the host's OS: {exc}", file=sys.stderr)
+        return 2
+    platform = target.os.platform.value if target.os.platform else "generic"
+    print(
+        f"prepare: {scope} — {target.os.distro.value} {target.os.version or '-'} "
+        f"{platform}, {target.package_manager}, firewall {target.firewall_style.value}"
+    )
+    res = await _ask(args.address, req)
+    if not isinstance(res, g.AbstractDepsRes):
+        return 1
+    missing = [s for s in res.deps if s.state is not g.SystemDepState.ready]
+    if missing:
+        for status in missing:
+            print(f"  {status.name} {status.state.value}")
+        print(f"NOT READY: {len(missing)} of {len(res.deps)} dependencies — a run would need them")
+        return 1
+    print(
+        f"READY: all {len(res.deps)} dependencies present — "
+        "a run needs no package server now (docker images come after the switch)"
+    )
+    _print_packages()
+    return 0
+
+
 async def _docker_prepare(args: argparse.Namespace) -> int:
     specs = [g.ImageSpec(image=image) for image in args.images]
     if args.spec is not None:
@@ -848,6 +903,21 @@ def main() -> int:
         "--timeout", type=float, help="seconds to wait (default: as long as it takes)"
     )
     resolve.set_defaults(run=_resolve)
+    prepare = commands.add_parser(
+        "prepare",
+        help="every dependency present before the network changes: all ovn-fabric knows, "
+        "or (--ir) what this host needs; a run after it needs no package server",
+    )
+    prepare.add_argument(
+        "--ir", metavar="FILE", help="only this host's dependencies in this IR (- for stdin)"
+    )
+    prepare.add_argument(
+        "--host", help="with --ir: which of the IR's hosts (default: the hostname)"
+    )
+    prepare.add_argument(
+        "--timeout", type=float, help="seconds to wait (default: as long as it takes)"
+    )
+    prepare.set_defaults(run=_prepare)
     abstract = commands.add_parser(
         "abstract-deps", help="make abstract dependencies ready (via their system dependencies)"
     )

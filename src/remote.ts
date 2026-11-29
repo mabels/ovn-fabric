@@ -9,12 +9,18 @@
 
 import type { LocalPex } from "./pex.ts";
 
-/** A host, as ssh reaches it. */
+/** A host, as ssh reaches it — or this machine itself (`local`: the same
+ * commands through `sh -c`, files copied instead of scp'd; for a box that
+ * bootstraps itself, e.g. the binary run on the router). */
 export interface SshTarget {
-  /** user@host, or a name from ~/.ssh/config. */
+  /** user@host, or a name from ~/.ssh/config; "this machine" when local. */
   readonly target: string;
   readonly port?: number;
+  readonly local?: boolean;
 }
+
+/** This machine as the target of `deploy --local`. */
+export const LOCAL: SshTarget = { target: "this machine", local: true };
 
 // The host side's paths (fabric/runtime_store.py).
 const PEX_ROOT = "/var/cache/ovn-fabric/pex";
@@ -51,12 +57,12 @@ async function ssh(
   command: string,
   opts: { stdin?: Uint8Array<ArrayBuffer>; capture?: boolean } = {},
 ): Promise<Ran> {
-  const args = [
+  const args = t.local ? ["-c", command] : [
     ...(t.port !== undefined ? ["-p", String(t.port)] : []),
     t.target,
     command,
   ];
-  const child = new Deno.Command("ssh", {
+  const child = new Deno.Command(t.local ? "sh" : "ssh", {
     args,
     env: ENV,
     stdin: opts.stdin !== undefined ? "piped" : "inherit",
@@ -80,6 +86,10 @@ async function scp(
   local: string,
   remote: string,
 ): Promise<number> {
+  if (t.local) {
+    await Deno.copyFile(local, remote);
+    return 0;
+  }
   const args = [
     "-q",
     ...(t.port !== undefined ? ["-P", String(t.port)] : []),
@@ -104,7 +114,7 @@ const SSH_FAILED = 255;
 export class Unreachable extends Error {}
 
 function reached(t: SshTarget, ran: Ran): Ran {
-  if (ran.code === SSH_FAILED) {
+  if (!t.local && ran.code === SSH_FAILED) {
     throw new Unreachable(`cannot reach ${t.target} over ssh`);
   }
   return ran;
@@ -236,6 +246,36 @@ export async function applyIr(
         {
           stdin: new TextEncoder().encode(ir),
         },
+      ),
+    );
+    return ran.code;
+  } catch (e) {
+    if (!(e instanceof Unreachable)) throw e;
+    console.error(`error: ${e.message}`);
+    return 1;
+  }
+}
+
+/** `fabric prepare` on the host (fabric/prepare.py): every dependency
+ * present before the network changes — with `ir`, only what this host needs
+ * in it (`chassis`: another of its hosts). Changes nothing on the network. */
+export async function prepareHost(
+  t: SshTarget,
+  ir?: string,
+  chassis?: string,
+): Promise<number> {
+  const args = [
+    "prepare",
+    ...(ir !== undefined ? ["--ir", "-"] : []),
+    ...(ir !== undefined && chassis !== undefined ? ["--host", chassis] : []),
+  ];
+  try {
+    const ran = reached(
+      t,
+      await ssh(
+        t,
+        [FABRIC, ...args].map(shellQuote).join(" "),
+        ir !== undefined ? { stdin: new TextEncoder().encode(ir) } : {},
       ),
     );
     return ran.code;
