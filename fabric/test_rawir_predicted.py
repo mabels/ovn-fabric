@@ -26,7 +26,10 @@ def _live(fixture: str) -> dict[str, dict[str, Any]]:
     """A captured ruleset (ladops/testdata) as the runtime's live RawIR."""
     text = (TESTDATA / f"nft-ruleset-{fixture}.json").read_text()
     done = types.SimpleNamespace(stdout=text)
-    with mock.patch("ladops.iptables.run_in_netns", return_value=done):
+    with (
+        mock.patch("ladops.iptables.run_in_netns", return_value=done),
+        mock.patch("ladops.iptables.shutil.which", return_value=None),
+    ):
         nodes = collect._iptables_nodes([(NS, NS, None)])
     return _live_of(nodes)
 

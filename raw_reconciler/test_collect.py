@@ -103,7 +103,10 @@ class IptablesNodesTest(unittest.TestCase):
             {**rule, "fields": {"src": "10.0.0.0/8", "oif": "wan1"}, "order": "001"},
             {**rule, "fields": {"oif": "wan0"}, "order": "002"},
         ]
-        with mock.patch.object(collect, "list_rules", return_value=rules):
+        with (
+            mock.patch.object(collect, "list_rules", return_value=rules),
+            mock.patch.object(collect, "list_legacy_rules", return_value=[]),
+        ):
             nodes = collect._iptables_nodes([("ns-x", "ns-x", None)])
         self.assertEqual(
             [(node["id"], node["collection"]["handle"]) for node in nodes],
@@ -121,7 +124,10 @@ class IptablesNodesTest(unittest.TestCase):
             {**rule, "fields": {"iif": "tailscale0"}, "action": "MARK", "order": "000"},
             {**rule, "action": "ACCEPT", "order": "001"},
         ]
-        with mock.patch.object(collect, "list_rules", return_value=rules):
+        with (
+            mock.patch.object(collect, "list_rules", return_value=rules),
+            mock.patch.object(collect, "list_legacy_rules", return_value=[]),
+        ):
             nodes = collect._iptables_nodes([("ns-x", "ns-x", None)])
         self.assertEqual(
             [node["id"] for node in nodes],
