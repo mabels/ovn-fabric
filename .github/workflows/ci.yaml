@@ -124,8 +124,19 @@ jobs:
         # The venv's Python: it has requirements.txt (a host gets it in the PEX).
         run: .venv-build/bin/python -m unittest discover -s . -p "test_*.py" -v
 
-  publish:
+  # Release gate: the real network test on EC2 (ec2-net-test.yml) has to
+  # pass before anything is published. Tag pushes only.
+  ec2-net-test:
     needs: ci
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+      id-token: write # OIDC -> AWS role
+    uses: ./.github/workflows/ec2-net-test.yml
+    secrets: inherit
+
+  publish:
+    needs: [ci, ec2-net-test]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

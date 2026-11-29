@@ -11,6 +11,21 @@ name: EC2 network smoke test
 # is `if: always()`; ec2-reaper.yml catches hard cancellations every 15 min.
 
 on:
+  # Also the release gate: ci.yaml calls this before it publishes a tag.
+  # Every input is repeated there with the same default (workflow_call
+  # requires a type on each one).
+  workflow_call:
+    inputs:
+      ttl_minutes: { type: string, default: "45" }
+      region: { type: string, default: "eu-central-1" }
+      only: { type: string, default: "" }
+      vpc_id: { type: string, default: "vpc-de3591b6" }
+      subnet_id: { type: string, default: "subnet-29516963" }
+      sg_id: { type: string, default: "" }
+      ip_base: { type: string, default: "" }
+      check_concurrency: { type: string, default: "0" }
+      deploy_concurrency: { type: string, default: "0" }
+      keep_failed: { type: boolean, default: false }
   workflow_dispatch:
     inputs:
       ttl_minutes:
