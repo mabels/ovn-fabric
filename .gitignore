@@ -18,3 +18,6 @@ fabric/protocol.schema.json
 
 # rt-docker.sh: files written for containers
 .rt-files/
+
+# The runtime a release carries (scripts/stage-pex.ts, ADR 0016): built in CI.
+/assets/

@@ -40,6 +40,16 @@ const pkg = require("../package.json");
 const denoLauncher = require.resolve("deno/bin.cjs");
 const moduleSpecifier = `jsr:@adviser/ovn-fabric@${pkg.version}/cli`;
 
+// The runtime (fabric.pex) this npm package carries (ADR 0016): handed
+// to the CLI by path, so `deploy`/`apply` fetch nothing from JSR. The CLI
+// checks it against the hash its own JSR version carries
+// (src/pex_meta.ts) — both are built by the same release job.
+const path = require("path");
+const fs = require("fs");
+const env = { ...process.env };
+const pex = path.join(__dirname, "..", "assets", "fabric.pex");
+if (!env.OVN_FABRIC_PEX && fs.existsSync(pex)) env.OVN_FABRIC_PEX = pex;
+
 const result = spawnSync(
   process.execPath,
   [
@@ -47,11 +57,13 @@ const result = spawnSync(
     "run",
     "--allow-read",
     "--allow-env",
+    // deploy/apply: the system's OpenSSH (src/remote.ts).
+    "--allow-run=ssh,scp",
     "--minimum-dependency-age=0",
     moduleSpecifier,
     ...process.argv.slice(2),
   ],
-  { stdio: "inherit" },
+  { stdio: "inherit", env },
 );
 
 if (result.error) {

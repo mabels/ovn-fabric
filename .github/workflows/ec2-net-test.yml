@@ -74,8 +74,54 @@ env:
   TTL_MINUTES: ${{ inputs.ttl_minutes || '45' }}
 
 jobs:
+  # ADR 0016: the matrix deploys what a user installs. Build the runtime,
+  # stage it into both packages and publish a release candidate first:
+  #   <tag version, else 0.0.0>-rc.<run number>.<run attempt>.g<sha7>
+  # (scripts/patch-version.mjs --rc), on npm under the `rc` dist-tag so
+  # `latest` does not move; on JSR a prerelease, which no version range picks.
+  # npm trusted publishing checks the workflow the run started from: ci.yaml
+  # on a tag (already set up), ec2-net-test.yml for a manual run (add it as a
+  # second trusted publisher of the package on npmjs.com).
+  publish-rc:
+    name: build + publish a release candidate (npm, JSR)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24.x
+          registry-url: "https://registry.npmjs.org"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install (pulls in `deno` as an npm dependency)
+        run: npm install
+      - name: Release-candidate version into package.json / deno.json
+        id: version
+        run: node scripts/patch-version.mjs --rc package.json deno.json
+      - name: Build the runtime (fabric.pex)
+        run: |
+          python3 -m venv .venv-build
+          .venv-build/bin/pip install --quiet -r requirements.txt
+          npx deno run --allow-read --allow-write --allow-run --allow-net --allow-env src/cli.ts generate-pytypes
+          npx deno run --allow-read --allow-write --allow-run --allow-net --allow-env runtime/schema/generate.ts
+          npx deno run --allow-read --allow-write --allow-run --allow-net --allow-env fabric/schema/generate.ts
+          .venv-build/bin/python -m fabric bundle --output dist/fabric.pex
+      - name: Stage the runtime into the package (assets/fabric.pex, src/pex_meta.ts)
+        run: npx deno run --allow-read --allow-write scripts/stage-pex.ts dist/fabric.pex
+      - name: Publish to npm (dist-tag rc, OIDC trusted publisher)
+        run: |
+          npm install -g npm@11
+          npm publish --provenance --access public --tag rc
+      - name: Publish to JSR (OIDC)
+        run: npx deno publish --allow-dirty
+
   matrix:
     name: create + verify + deploy pairs
+    needs: publish-rc
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -97,6 +143,10 @@ jobs:
         with:
           deno-version: v2.x
           cache: true
+      # npx: the deploy runs the published package (matrix.ts --package).
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24.x
       - name: Set up Python build venv
         run: |
           python3 -m venv .venv-build
@@ -122,6 +172,7 @@ jobs:
           CHECK_CONCURRENCY: ${{ inputs.check_concurrency }}
           DEPLOY_CONCURRENCY: ${{ inputs.deploy_concurrency }}
           KEEP_FAILED: ${{ inputs.keep_failed }}
+          PACKAGE_VERSION: ${{ needs.publish-rc.outputs.version }}
         run: |
           set -euo pipefail
           args=(
@@ -131,6 +182,7 @@ jobs:
             --region "$AWS_REGION"
             --check-concurrency "$CHECK_CONCURRENCY"
             --deploy-concurrency "$DEPLOY_CONCURRENCY"
+            --package "$PACKAGE_VERSION"
           )
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
           if [ -n "$VPC_ID" ]; then

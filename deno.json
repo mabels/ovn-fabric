@@ -55,11 +55,13 @@
   "publish": {
     "include": [
       "src/**/*.ts",
+      "assets/fabric.pex",
       "README.md",
       "LICENSE"
     ],
     "exclude": [
-      "src/*_test.ts"
+      "src/*_test.ts",
+      "!assets/fabric.pex"
     ]
   },
   "compilerOptions": {

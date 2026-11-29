@@ -10,11 +10,14 @@
 
 import {
   array,
+  boolean,
   command,
   extendType,
+  flag,
   multioption,
   number,
   option,
+  optional,
   positional,
   run,
   string,
@@ -26,6 +29,9 @@ import { buildGraph } from "./graph.ts";
 import { toIR } from "./ir.ts";
 import { buildJsonSchema } from "./protocol.ts";
 import { buildRawJsonSchema } from "./raw.ts";
+import { localPex } from "./pex.ts";
+import { PEX_META } from "./pex_meta.ts";
+import { applyIr, deploy, type SshTarget } from "./remote.ts";
 import { parseRuntimeArgs, setRuntimeArgs } from "./runtime.ts";
 import type { NetworkDefinition } from "./define.ts";
 import type { Host, InterfaceKind } from "./types.ts";
@@ -401,6 +407,128 @@ const generatePytypes = command({
   },
 });
 
+// ── deploy / apply: the runtime and the IR onto a host (ADR 0016 §4) ──
+// The PEX is the one this package carries (src/pex.ts); ssh and scp are the
+// system's, so ~/.ssh/config, keys and agents work as usual.
+const sshArgs = {
+  target: positional({
+    type: string,
+    displayName: "target",
+    description: "The host over ssh, e.g. root@192.168.128.32",
+  }),
+  port: option({
+    long: "port",
+    type: optional(number),
+    description: "The host's ssh port (default 22)",
+  }),
+  pex: option({
+    long: "pex",
+    type: optional(string),
+    description: "Deploy this PEX file instead of the one this package carries",
+  }),
+  force: flag({
+    long: "force",
+    type: boolean,
+    description: "Deploy even when the host already runs this runtime",
+  }),
+};
+
+function sshTarget(target: string, port: number | undefined): SshTarget {
+  return port !== undefined ? { target, port } : { target };
+}
+
+/** A refused or missing PEX is an error message, not a stack trace. */
+async function reported(work: () => Promise<number>): Promise<void> {
+  try {
+    Deno.exitCode = await work();
+  } catch (e) {
+    if (!(e instanceof Error)) throw e;
+    console.error(`error: ${e.message}`);
+    Deno.exitCode = 1;
+  }
+}
+
+const deployCmd = command({
+  name: "deploy",
+  description: "Make the runtime this package carries (fabric.pex) the " +
+    "deployed runtime of a host — skipped when the host already runs it.",
+  args: sshArgs,
+  handler: ({ target, port, pex, force }) =>
+    reported(async () =>
+      deploy(sshTarget(target, port), await localPex(pex), {
+        force,
+        minPython: PEX_META.minPython,
+      })
+    ),
+});
+
+const applyCmd = command({
+  name: "apply",
+  description: "Topology → IR here, then onto a host: deploy the runtime " +
+    "if it does not run there yet, and `fabric ir-apply run` the IR.",
+  args: {
+    configPath: positional({
+      type: string,
+      displayName: "config-path",
+      description: "Path to a topology config module (e.g. config/topology.ts)",
+    }),
+    ...sshArgs,
+    runtime: runtimeArgs,
+    dryRun: flag({
+      long: "dry-run",
+      type: boolean,
+      description: "ir-apply run --dry-run: describe what it would do",
+    }),
+    host: option({
+      long: "host",
+      type: optional(string),
+      description: "ir-apply run --host: which of the IR's hosts " +
+        "(default: the runtime's)",
+    }),
+    noCleanup: flag({
+      long: "no-cleanup",
+      type: boolean,
+      description: "ir-apply run --no-cleanup: keep the leftovers",
+    }),
+    waitBackground: flag({
+      long: "wait-background",
+      type: boolean,
+      description: "ir-apply run --wait-background: wait for the run's " +
+        "background job",
+    }),
+  },
+  handler: (
+    {
+      configPath,
+      target,
+      port,
+      pex,
+      force,
+      runtime,
+      dryRun,
+      host: irHost,
+      noCleanup,
+      waitBackground,
+    },
+  ) =>
+    reported(async () => {
+      const net = await loadConfig(configPath, runtime);
+      const ir = JSON.stringify(Object.values(toIR(net)), null, 2);
+      const host = sshTarget(target, port);
+      const deployed = await deploy(host, await localPex(pex), {
+        force,
+        minPython: PEX_META.minPython,
+      });
+      if (deployed !== 0) return deployed;
+      return applyIr(host, ir, {
+        dryRun,
+        ...(irHost !== undefined ? { host: irHost } : {}),
+        noCleanup,
+        waitBackground,
+      });
+    }),
+});
+
 const app = subcommands({
   name: "ovn-fabric",
   description: "Declarative OVN/OVS topology generator CLI",
@@ -409,6 +537,8 @@ const app = subcommands({
     "generate-ir": generateIr,
     "serve-graph": serveGraph,
     "generate-pytypes": generatePytypes,
+    deploy: deployCmd,
+    apply: applyCmd,
   },
 });
 

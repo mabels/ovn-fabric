@@ -124,6 +124,18 @@ jobs:
         # The venv's Python: it has requirements.txt (a host gets it in the PEX).
         run: .venv-build/bin/python -m unittest discover -s . -p "test_*.py" -v
 
+      # ADR 0016: both packages carry the runtime. Built and staged here
+      # as a release would, then both publishes dry-run, so a broken
+      # include fails on every push and not first on a tag.
+      - name: Package check — PEX staged into the JSR and npm packages
+        run: |
+          .venv-build/bin/python -m fabric bundle --output dist/fabric.pex
+          npx deno run --allow-read --allow-write scripts/stage-pex.ts dist/fabric.pex
+          npx deno publish --dry-run --allow-dirty 2>&1 | tee /tmp/jsr-dry-run.txt
+          grep -q "assets/fabric.pex" /tmp/jsr-dry-run.txt
+          npm pack --dry-run 2>&1 | tee /tmp/npm-dry-run.txt
+          grep -q "assets/fabric.pex" /tmp/npm-dry-run.txt
+
   # Release gate: the real network test on EC2 (ec2-net-test.yml) has to
   # pass before anything is published. Tag pushes only.
   ec2-net-test:
@@ -151,11 +163,29 @@ jobs:
           node-version: 24.x
           registry-url: "https://registry.npmjs.org"
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
       - name: Install (pulls in `deno` as an npm dependency)
         run: npm install
 
       - name: Patch version from tag into package.json / deno.json
         run: node scripts/patch-version.mjs package.json deno.json
+
+      # ADR 0016: the runtime is built ONCE, here, from the tagged commit,
+      # and both packages carry this one file (one hash per release).
+      - name: Build the runtime (fabric.pex)
+        run: |
+          python3 -m venv .venv-build
+          .venv-build/bin/pip install --quiet -r requirements.txt
+          npx deno run --allow-read --allow-write --allow-run --allow-net --allow-env src/cli.ts generate-pytypes
+          npx deno run --allow-read --allow-write --allow-run --allow-net --allow-env runtime/schema/generate.ts
+          npx deno run --allow-read --allow-write --allow-run --allow-net --allow-env fabric/schema/generate.ts
+          .venv-build/bin/python -m fabric bundle --output dist/fabric.pex
+
+      - name: Stage the runtime into the package (assets/fabric.pex, src/pex_meta.ts)
+        run: npx deno run --allow-read --allow-write scripts/stage-pex.ts dist/fabric.pex
 
       - name: Type-check (final gate before publish)
         run: npx deno check src/*.ts examples/*.ts

@@ -11,6 +11,7 @@
   },
   "files": [
     "bin",
+    "assets/fabric.pex",
     "README.md",
     "LICENSE"
   ],

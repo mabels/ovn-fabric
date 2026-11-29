@@ -6,7 +6,8 @@
 //   3. for every successful pair, in parallel:
 //        - prepare the tester (segments + ISP --use-host)
 //        - deploy the fabric to the tested host
-//          (generate-ir | fabric-deploy.sh … ir-apply run --wait-background)
+//          (generate-ir | fabric-deploy.sh … ir-apply run --wait-background,
+//          or with --package V: the published npm package's `apply`)
 //        - run the post-deploy connectivity tests from the tester
 //      streaming each command as [<pair> tester] or [<pair> tested], by the
 //      host it runs on
@@ -19,6 +20,12 @@
 // The fabric deploy needs the site secrets: set TOPOLOGY_SECRETS_TS, or pass
 // --secrets <file>. The IR's chassis address is the tested host's *private*
 // IP; SSH to the tested host uses its *public* IP.
+//
+// --package <version> (ADR 0016): deploy the way a user does — the CLI from
+// npm (`npx -p @adviser/ovn-fabric@<version> ovn-fabric apply …`, which runs
+// that version's JSR module and deploys the fabric.pex the npm package
+// carries), not from this checkout. CI publishes a release candidate just
+// before (ec2-net-test.yml, job publish-rc).
 
 import {
   command,
@@ -36,6 +43,7 @@ import {
   waitUntilInstanceTerminated,
 } from "npm:@aws-sdk/client-ec2@3";
 import {
+  type Arch,
   DEFAULT_KEYS,
   destroyNetwork,
   destroyPair,
@@ -47,7 +55,6 @@ import {
   type Net,
   type PairIds,
   resolveAmi,
-  type Arch,
 } from "./create-pair.ts";
 import { checkPairOnce } from "./verify-pair.ts";
 
@@ -64,14 +71,70 @@ const MATRIX: MatrixItem[] = [
   // Ubuntu 24.04 (tested) is excluded: its OVN 24.03 rejects the addressless
   // inactive-WAN router port (`lrp-add` requires an address); OVN >=25.03
   // (Debian 13, Ubuntu 26.04) accepts it. Re-add with a newer OVN package set.
-  { base: "m-ub2604-x86", os: "ubuntu", version: "26.04", arch: "amd64", testerIp: "10.42.0.14", testedIp: "10.42.0.15" },
-  { base: "m-ub2604-arm", os: "ubuntu", version: "26.04", arch: "arm64", testerIp: "10.42.0.16", testedIp: "10.42.0.17" },
-  { base: "m-deb13-x86", os: "debian", version: "13", arch: "amd64", testerIp: "10.42.0.18", testedIp: "10.42.0.19" },
-  { base: "m-deb13-arm", os: "debian", version: "13", arch: "arm64", testerIp: "10.42.0.20", testedIp: "10.42.0.21" },
-  { base: "m-fed44-x86", os: "fedora", version: "44", arch: "amd64", testerIp: "10.42.0.22", testedIp: "10.42.0.23" },
-  { base: "m-fed44-arm", os: "fedora", version: "44", arch: "arm64", testerIp: "10.42.0.24", testedIp: "10.42.0.25" },
-  { base: "m-rocky10-x86", os: "rocky", version: "10", arch: "amd64", testerIp: "10.42.0.26", testedIp: "10.42.0.27" },
-  { base: "m-rocky10-arm", os: "rocky", version: "10", arch: "arm64", testerIp: "10.42.0.28", testedIp: "10.42.0.29" },
+  {
+    base: "m-ub2604-x86",
+    os: "ubuntu",
+    version: "26.04",
+    arch: "amd64",
+    testerIp: "10.42.0.14",
+    testedIp: "10.42.0.15",
+  },
+  {
+    base: "m-ub2604-arm",
+    os: "ubuntu",
+    version: "26.04",
+    arch: "arm64",
+    testerIp: "10.42.0.16",
+    testedIp: "10.42.0.17",
+  },
+  {
+    base: "m-deb13-x86",
+    os: "debian",
+    version: "13",
+    arch: "amd64",
+    testerIp: "10.42.0.18",
+    testedIp: "10.42.0.19",
+  },
+  {
+    base: "m-deb13-arm",
+    os: "debian",
+    version: "13",
+    arch: "arm64",
+    testerIp: "10.42.0.20",
+    testedIp: "10.42.0.21",
+  },
+  {
+    base: "m-fed44-x86",
+    os: "fedora",
+    version: "44",
+    arch: "amd64",
+    testerIp: "10.42.0.22",
+    testedIp: "10.42.0.23",
+  },
+  {
+    base: "m-fed44-arm",
+    os: "fedora",
+    version: "44",
+    arch: "arm64",
+    testerIp: "10.42.0.24",
+    testedIp: "10.42.0.25",
+  },
+  {
+    base: "m-rocky10-x86",
+    os: "rocky",
+    version: "10",
+    arch: "amd64",
+    testerIp: "10.42.0.26",
+    testedIp: "10.42.0.27",
+  },
+  {
+    base: "m-rocky10-arm",
+    os: "rocky",
+    version: "10",
+    arch: "arm64",
+    testerIp: "10.42.0.28",
+    testedIp: "10.42.0.29",
+  },
 ];
 
 const POST_TEST = `
@@ -204,12 +267,18 @@ async function sshStream(
 ): Promise<void> {
   const child = new Deno.Command("ssh", {
     args: [
-      "-i", key,
-      "-o", "IdentitiesOnly=yes",
-      "-o", "BatchMode=yes",
-      "-o", "StrictHostKeyChecking=no",
-      "-o", "UserKnownHostsFile=/dev/null",
-      "-o", "ConnectTimeout=8",
+      "-i",
+      key,
+      "-o",
+      "IdentitiesOnly=yes",
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "StrictHostKeyChecking=no",
+      "-o",
+      "UserKnownHostsFile=/dev/null",
+      "-o",
+      "ConnectTimeout=8",
       `root@${ip}`,
       remote,
     ],
@@ -234,12 +303,18 @@ async function sshOutput(
 ): Promise<string> {
   const res = await new Deno.Command("ssh", {
     args: [
-      "-i", key,
-      "-o", "IdentitiesOnly=yes",
-      "-o", "BatchMode=yes",
-      "-o", "StrictHostKeyChecking=no",
-      "-o", "UserKnownHostsFile=/dev/null",
-      "-o", "ConnectTimeout=8",
+      "-i",
+      key,
+      "-o",
+      "IdentitiesOnly=yes",
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "StrictHostKeyChecking=no",
+      "-o",
+      "UserKnownHostsFile=/dev/null",
+      "-o",
+      "ConnectTimeout=8",
       `root@${ip}`,
       remote,
     ],
@@ -256,11 +331,16 @@ async function sshOutput(
 async function scpTo(ip: string, key: string, files: string[]): Promise<void> {
   const res = await new Deno.Command("scp", {
     args: [
-      "-i", key,
-      "-o", "IdentitiesOnly=yes",
-      "-o", "BatchMode=yes",
-      "-o", "StrictHostKeyChecking=no",
-      "-o", "UserKnownHostsFile=/dev/null",
+      "-i",
+      key,
+      "-o",
+      "IdentitiesOnly=yes",
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "StrictHostKeyChecking=no",
+      "-o",
+      "UserKnownHostsFile=/dev/null",
       ...files,
       `root@${ip}:/tmp/`,
     ],
@@ -279,12 +359,18 @@ async function powerOff(ips: string[], key: string): Promise<void> {
     try {
       await new Deno.Command("ssh", {
         args: [
-          "-i", key,
-          "-o", "IdentitiesOnly=yes",
-          "-o", "BatchMode=yes",
-          "-o", "StrictHostKeyChecking=no",
-          "-o", "UserKnownHostsFile=/dev/null",
-          "-o", "ConnectTimeout=1",
+          "-i",
+          key,
+          "-o",
+          "IdentitiesOnly=yes",
+          "-o",
+          "BatchMode=yes",
+          "-o",
+          "StrictHostKeyChecking=no",
+          "-o",
+          "UserKnownHostsFile=/dev/null",
+          "-o",
+          "ConnectTimeout=1",
           `root@${ip}`,
           "systemctl poweroff || poweroff",
         ],
@@ -370,6 +456,71 @@ async function sshWrappers(key: string): Promise<{
   };
 }
 
+const PACKAGE = "@adviser/ovn-fabric";
+const TOPOLOGY = "examples/topology.cluster-tenants.ts";
+const TOPOLOGY_SECRETS = "examples/topology.cluster-tenants.secrets.ts";
+
+/** Wait until a just-published version answers on both registries. */
+async function waitPublished(version: string): Promise<void> {
+  const deadline = Date.now() + 5 * 60_000;
+  for (;;) {
+    const npm = await new Deno.Command("npm", {
+      args: ["view", `${PACKAGE}@${version}`, "version"],
+      stdout: "piped",
+      stderr: "null",
+    }).output();
+    const onNpm = npm.success &&
+      new TextDecoder().decode(npm.stdout).trim() === version;
+    const jsr = await fetch(`https://jsr.io/${PACKAGE}/${version}_meta.json`);
+    await jsr.body?.cancel();
+    if (onNpm && jsr.ok) return;
+    if (Date.now() > deadline) {
+      throw new Error(
+        `${PACKAGE}@${version} not published (npm ${onNpm}, jsr ${jsr.status})`,
+      );
+    }
+    console.log(
+      `waiting for ${PACKAGE}@${version} (npm ${onNpm}, jsr ${jsr.status})`,
+    );
+    await new Promise((r) => setTimeout(r, 10_000));
+  }
+}
+
+/** A directory outside the checkout, laid out as a user's would be: the
+ * example topology importing the published package (not ../src), and a
+ * deno.json that pins the package's unversioned specifiers — the ones the
+ * secrets (TOPOLOGY_SECRETS_TS) import — to `version`. Outside the checkout
+ * so its deno.json (which maps them to ./src) does not apply. */
+async function publishedWorkdir(version: string): Promise<string> {
+  const dir = await Deno.makeTempDir({ prefix: "ec2-user-" });
+  const pinned = `jsr:${PACKAGE}@${version}`;
+  const topology = (await Deno.readTextFile(TOPOLOGY))
+    .replaceAll(`"../src/mod.ts"`, `"jsr:${PACKAGE}"`)
+    .replaceAll(`"../src/secret-types.ts"`, `"jsr:${PACKAGE}/secret-types"`);
+  if (topology.includes(`"../src/`)) {
+    throw new Error(`${TOPOLOGY}: an import of ../src this does not rewrite`);
+  }
+  await Deno.writeTextFile(`${dir}/topology.ts`, topology);
+  await Deno.copyFile(
+    TOPOLOGY_SECRETS,
+    `${dir}/${TOPOLOGY_SECRETS.split("/").pop()}`,
+  );
+  await Deno.writeTextFile(
+    `${dir}/deno.json`,
+    JSON.stringify(
+      {
+        imports: {
+          [`jsr:${PACKAGE}`]: pinned,
+          [`jsr:${PACKAGE}/secret-types`]: `${pinned}/secret-types`,
+        },
+      },
+      null,
+      2,
+    ) + "\n",
+  );
+  return dir;
+}
+
 /** Batch teardown: terminate every instance of the pairs in one API call,
  * wait for them in parallel, then delete the network(s). */
 async function teardownAll(
@@ -395,11 +546,13 @@ async function teardownAll(
       )
     ));
   }
-  await Promise.all(pairs.map((p) =>
-    destroyNetwork(ec2, p).catch((e) =>
-      console.error(`destroy network ${p}: ${e.message}`)
-    )
-  ));
+  await Promise.all(
+    pairs.map((p) =>
+      destroyNetwork(ec2, p).catch((e) =>
+        console.error(`destroy network ${p}: ${e.message}`)
+      )
+    ),
+  );
   if (destroyRig) {
     await destroyPair(ec2, rig).catch((e) =>
       console.error(`destroy ${rig}: ${e.message}`)
@@ -468,6 +621,12 @@ const cmd = command({
       description: "0 = unlimited",
       defaultValue: () => 4,
     }),
+    package: option({
+      long: "package",
+      description: "deploy with this published version of " +
+        "@adviser/ovn-fabric (npx … apply), not from the checkout",
+      type: optional(string),
+    }),
     skipDeploy: flag({
       long: "skip-deploy",
       description: "stop after the transport checks (no fabric deploy)",
@@ -492,7 +651,9 @@ const cmd = command({
       const rig = a.rig ?? `rig-${a.suffix}`;
       const pairs = MATRIX.map((m) => `${m.base}-${a.suffix}`);
       await teardownAll(ec2, pairs, rig, true);
-      console.log(JSON.stringify({ teardown: { rig, suffix: a.suffix, pairs } }, null, 2));
+      console.log(
+        JSON.stringify({ teardown: { rig, suffix: a.suffix, pairs } }, null, 2),
+      );
       return;
     }
     const suffix = a.suffix ?? Date.now().toString(36).slice(-4);
@@ -575,7 +736,9 @@ const cmd = command({
           only.some((o) => o === m.base || o.startsWith(`${m.base}-`))
         )
         : MATRIX;
-      if (selected.length === 0) throw new Error("--only matched no matrix rows");
+      if (selected.length === 0) {
+        throw new Error("--only matched no matrix rows");
+      }
 
       net = await ensureNetwork(ec2, {
         pair: rig,
@@ -738,6 +901,16 @@ const cmd = command({
       // bounded by --deploy-concurrency, without waiting for the others.
       const deployTasks: Promise<void>[] = [];
       const deploySlot = semaphore(deployConcurrency);
+      let userDir: Promise<string> | undefined;
+      const ensureUserDir = (version: string): Promise<string> => {
+        userDir ??= (async () => {
+          await waitPublished(version);
+          const dir = await publishedWorkdir(version);
+          console.log(`deploying ${PACKAGE}@${version} from ${dir}`);
+          return dir;
+        })();
+        return userDir;
+      };
       const pexPath = `${irDir}/fabric-${suffix}.pex`;
       let pexPromise: Promise<string> | undefined;
       const ensurePex = (): Promise<string> => {
@@ -781,7 +954,6 @@ const cmd = command({
         const irFile = `${irDir}/${c.item.pair}.ir`;
         try {
           if (aborted) throw new Error("aborted");
-          const pex = await ensurePex();
           // The apply service keys the live RawIR by socket.gethostname()
           // (the kernel hostname). Use that exact name as the IR host too.
           let chassisName = info.tested.hostname;
@@ -815,18 +987,38 @@ const cmd = command({
           );
 
           log("deploying fabric");
+          // Absolute: the --package deploy runs in another directory.
           const secretsArg = a.secrets
-            ? ` --runtime ${shq(`secrets=${a.secrets}`)}`
+            ? ` --runtime ${shq(`secrets=${await Deno.realPath(a.secrets)}`)}`
             : "";
-          const deployCmd =
-            `deno run -A src/cli.ts generate-ir --runtime ctx=test` +
+          const runtimeArgs = ` --runtime ctx=test` +
             ` --runtime ${shq(`chassis.name=${chassisName}`)}` +
             ` --runtime ${shq(`chassis.ipv4=${info.tested.privateIpv4}`)}` +
-            secretsArg +
-            ` examples/topology.cluster-tenants.ts` +
-            ` | tee ${shq(irFile)}` +
-            ` | PATH=${shq(wrap.path)} scripts/fabric-deploy.sh root@${info.tested.publicIpv4}` +
-            ` --pex ${shq(pex)} ir-apply run --host ${shq(chassisName)} --no-cleanup --wait-background`;
+            secretsArg;
+          // --package: the IR (kept for debugging) and the deploy both from
+          // the published package; generate-ir and apply build the same IR.
+          const npx = (cmd: string) =>
+            `PATH=${shq(wrap.path)} npx --yes -p ${
+              shq(`${PACKAGE}@${a.package}`)
+            } ovn-fabric ${cmd}${runtimeArgs}`;
+          const deployCmd = a.package !== undefined
+            ? `set -o pipefail; cd ${shq(await ensureUserDir(a.package))} && ` +
+              npx("generate-ir") + ` topology.ts > ${shq(irFile)} && ` +
+              npx("apply") +
+              ` topology.ts root@${info.tested.publicIpv4}` +
+              ` --host ${shq(chassisName)} --no-cleanup --wait-background`
+            : `deno run -A src/cli.ts generate-ir --runtime ctx=test` +
+              ` --runtime ${shq(`chassis.name=${chassisName}`)}` +
+              ` --runtime ${shq(`chassis.ipv4=${info.tested.privateIpv4}`)}` +
+              secretsArg +
+              ` examples/topology.cluster-tenants.ts` +
+              ` | tee ${shq(irFile)}` +
+              ` | PATH=${
+                shq(wrap.path)
+              } scripts/fabric-deploy.sh root@${info.tested.publicIpv4}` +
+              ` --pex ${shq(await ensurePex())} ir-apply run --host ${
+                shq(chassisName)
+              } --no-cleanup --wait-background`;
           log(`deploy: ${deployCmd}`);
           await runStreamed(deployCmd, Deno.env.toObject(), on("tested"));
 
@@ -917,8 +1109,16 @@ const cmd = command({
           try {
             const [tester, tested] = await withTimeout(
               Promise.all([
-                instanceInfo(ec2, c.item.ids!.testerId, `${c.item.pair}-tester`),
-                instanceInfo(ec2, c.item.ids!.testedId, `${c.item.pair}-tested`),
+                instanceInfo(
+                  ec2,
+                  c.item.ids!.testerId,
+                  `${c.item.pair}-tester`,
+                ),
+                instanceInfo(
+                  ec2,
+                  c.item.ids!.testedId,
+                  `${c.item.pair}-tested`,
+                ),
               ]),
               checkTimeoutMs,
               "instanceInfo",
@@ -996,7 +1196,6 @@ const cmd = command({
       }
 
       await Promise.all(deployTasks);
-
     } finally {
       await cleanup();
       Deno.removeSignalListener("SIGINT", onSignal);

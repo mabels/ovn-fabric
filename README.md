@@ -111,6 +111,16 @@ npx -p @adviser/ovn-fabric ovn-fabric generate topology.ts       # sanity-check 
 npx -p @adviser/ovn-fabric ovn-fabric generate-ir topology.ts    # emit the desired-state IR
 ```
 
+To put it onto a host, `apply` turns the topology into IR, deploys the runtime
+the package carries (`fabric.pex`) if the host doesn't run it yet, and applies
+the IR there, all over your own ssh. The host needs only `python3` ≥ 3.11
+(ADR 0016):
+
+```sh
+npx -p @adviser/ovn-fabric ovn-fabric apply topology.ts root@192.168.128.32
+npx -p @adviser/ovn-fabric ovn-fabric deploy root@192.168.128.32   # only the runtime
+```
+
 A topology can take parameters from the run that loads it. Both commands
 accept a repeatable `--runtime key=val`, and the topology reads them — and
 the process environment — through `runtime()`:
