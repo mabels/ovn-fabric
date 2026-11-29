@@ -16,6 +16,8 @@ topology.ts ──▶ IR (JSON) ──▶ fabric runtime on each host ──▶ 
 
 - [Getting started](guide/getting-started.html): install, a first topology,
   a first deploy
+- [Installation](guide/installation.html): prerequisites for the
+  workstation and the routers, bootstrapping a router, updating, removing
 - [Topology](guide/topology.html): the building blocks of the DSL
 - [API reference]({{ '/reference.html' | relative_url }}): every exported
   function and type, generated from the source

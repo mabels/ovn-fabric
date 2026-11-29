@@ -30,14 +30,48 @@ doesn't reliably resolve a scoped package name (`@adviser/ovn-fabric`)
 against its differently-named bin (`ovn-fabric`):
 
 ```sh
-npx -p @adviser/ovn-fabric ovn-fabric generate-ir path/to/topology.ts > ir.json
+npx -p @adviser/ovn-fabric ovn-fabric deploy --host root@ROUTER --topology path/to/topology.ts
 ```
+
+That one command builds the IR from the topology on your machine, puts the
+runtime onto the router if it doesn't run this version yet, and applies the
+IR there. Details and options: [Deploying to a host](#deploying-to-a-host).
 
 **Via Deno**, if you already have it (the CLI is the `/cli` export — the bare
 package name is the library, for use from your own `topology.ts`, see below):
 
 ```sh
-deno run -A jsr:@adviser/ovn-fabric/cli generate-ir path/to/topology.ts > ir.json
+deno run -A jsr:@adviser/ovn-fabric/cli deploy --host root@ROUTER --topology path/to/topology.ts
+```
+
+**The router must be reachable over ssh** from the machine you run this on,
+as the given user, without a password prompt in between:
+
+- `ssh root@ROUTER true` has to work: a key in the router's
+  `~/.ssh/authorized_keys`, loaded in your agent or set in `~/.ssh/config`
+  (`Host`, `User`, `Port`, `IdentityFile`, jump hosts all apply; for another
+  port also `--port N`).
+- The user has to be **root** (`root@ROUTER`): the runtime installs
+  packages and a systemd service and configures OVS, OVN and the network,
+  and ovn-fabric runs its commands there directly, without `sudo`.
+- The router needs `python3` ≥ 3.11 and nothing else; ovn-fabric copies its
+  runtime (`fabric.pex`) over with `scp` and installs the rest itself.
+- Your machine needs OpenSSH (`ssh`, `scp`); macOS, Linux and Windows 10+
+  ship it.
+
+Only want the IR, to look at or to apply later?
+`npx -p @adviser/ovn-fabric ovn-fabric generate-ir path/to/topology.ts > ir.json`.
+
+**As a single file, nothing to install** (Linux x64/arm64, from the
+[GitHub releases](https://github.com/mabels/ovn-fabric/releases)): the CLI,
+the library and the router runtime in one binary. It runs on your machine or
+on the router itself; a topology may then import only `jsr:@adviser/ovn-fabric`
+and its own files.
+
+```sh
+curl -fLo ovn-fabric https://github.com/mabels/ovn-fabric/releases/latest/download/ovn-fabric-linux-x64
+chmod +x ovn-fabric
+./ovn-fabric deploy --host root@ROUTER --topology path/to/topology.ts
 ```
 
 **As a permanent global command**:
@@ -111,18 +145,17 @@ npx -p @adviser/ovn-fabric ovn-fabric generate topology.ts       # sanity-check 
 npx -p @adviser/ovn-fabric ovn-fabric generate-ir topology.ts    # emit the desired-state IR
 ```
 
-To put it onto a host, `apply` turns the topology into IR, deploys the runtime
-the package carries (`fabric.pex`) if the host doesn't run it yet, and applies
-the IR there, all over your own ssh. The host needs only `python3` ≥ 3.11
-(ADR 0016; options in [Deploying to a host](#deploying-to-a-host)):
+To put it onto a host, `deploy` makes sure the host runs the runtime the
+package carries (`fabric.pex`), turns the topology into IR and applies it
+there, all over your own ssh. The host needs only `python3` ≥ 3.11 (ADR 0016;
+more in [Deploying to a host](#deploying-to-a-host)):
 
 ```sh
-npx -p @adviser/ovn-fabric ovn-fabric apply topology.ts root@192.168.128.32
-npx -p @adviser/ovn-fabric ovn-fabric deploy root@192.168.128.32   # only the runtime
+npx -p @adviser/ovn-fabric ovn-fabric deploy --host root@ROUTER --topology topology.ts
 ```
 
 A topology can take parameters from the run that loads it. `generate`,
-`generate-ir` and `apply` accept a repeatable `--runtime key=val`, and the topology reads them — and
+`generate-ir` and `deploy` accept a repeatable `--runtime key=val`, and the topology reads them — and
 the process environment — through `runtime()`:
 
 ```ts
@@ -144,45 +177,74 @@ the host runtime (`fabric.pex`). A host needs only `python3` ≥ 3.11; your
 machine needs only Node or Deno and OpenSSH (`ssh`, `scp`; Windows 10+ ships
 them). Keys, agents and `~/.ssh/config` work as usual.
 
-```sh
-# topology → IR here; deploy the runtime if the host doesn't run it yet; apply the IR
-npx -p @adviser/ovn-fabric ovn-fabric apply topology.ts root@HOST
-npx -p @adviser/ovn-fabric ovn-fabric apply topology.ts root@HOST --dry-run
-npx -p @adviser/ovn-fabric ovn-fabric apply --runtime ctx=test topology.ts root@HOST
+One command does it all: `deploy`.
 
-# only the runtime
-npx -p @adviser/ovn-fabric ovn-fabric deploy root@HOST
+```sh
+# the runtime only (once, and again after upgrading ovn-fabric)
+npx -p @adviser/ovn-fabric ovn-fabric deploy --host root@ROUTER
+
+# the runtime if needed, then the topology's IR: converge the router to it
+npx -p @adviser/ovn-fabric ovn-fabric deploy --host root@ROUTER --topology topology.ts
+
+# with parameters, another action, and a copy of the IR that was sent
+npx -p @adviser/ovn-fabric ovn-fabric deploy --host root@192.0.2.10 \
+  --topology topology.ts --action delete \
+  --runtime chassis.name=router-1 --runtime chassis.ipv4=192.0.2.10 \
+  --runtime secrets=config/topology.secrets.ts --runtime ctx=test \
+  --save-ir ir.json
 
 # the same through JSR (fetches fabric.pex from jsr.io once, then caches it)
-deno run -A jsr:@adviser/ovn-fabric/cli apply topology.ts root@HOST
+deno run -A jsr:@adviser/ovn-fabric/cli deploy --host root@ROUTER --topology topology.ts
 ```
 
-`apply` does, in order:
+`deploy` does, in order:
 
-1. builds the IR from the topology locally (as `generate-ir`);
-2. asks the host which runtime runs (`fabric version`) and deploys only if
-   it isn't this package's: it checks the host's `python3`, copies the PEX
+1. with `--topology`: builds the IR here (as `generate-ir`), so a topology
+   that does not load stops before the host is touched;
+2. asks the router which runtime runs (`fabric version`) and deploys only if
+   it isn't this package's: it checks the router's `python3`, copies the PEX
    with `scp` and runs `runtime-install` there (store by hash, restart,
-   rollback, see below);
-3. sends the IR to `fabric ir-apply run` on the host.
+   rollback, see below). The first deploy installs the systemd service
+   `ovn-fabric` and the command `fabric` on the router;
+3. with `--topology`: sends the IR to `fabric ir-apply <action>` there. The
+   first `run` installs the packages it needs (OVS, OVN, docker, …).
 
-| Option | `deploy` | `apply` | |
-| --- | --- | --- | --- |
-| `--port N` | ✓ | ✓ | the host's ssh port |
-| `--pex FILE` | ✓ | ✓ | deploy this PEX instead of the carried one (no hash check) |
-| `--force` | ✓ | ✓ | deploy even when the host already runs it |
-| `--runtime key=val` | | ✓ | topology parameters, repeatable |
-| `--dry-run` | | ✓ | describe what the run would do, change nothing |
-| `--host NAME` | | ✓ | which of the IR's hosts (default: the runtime's hostname) |
-| `--no-cleanup` | | ✓ | keep leftovers that are no longer in the IR |
-| `--wait-background` | | ✓ | wait for the run's background job (images, containers) |
+| Option | |
+| --- | --- |
+| `--host USER@HOST` | the router over ssh (required) |
+| `--topology FILE` | the topology; without it, only the runtime |
+| `--action run\|create\|delete` | `run` (default): converge to the IR — create what is missing, remove the leftovers; `create`: only create; `delete`: rewind it |
+| `--runtime key=val` | topology parameters, repeatable |
+| `--chassis NAME` | which of the IR's hosts the router applies (default: its hostname) |
+| `--dry-run` | describe what the action would do, change nothing (the runtime is still deployed if needed) |
+| `--no-cleanup` | `run`: keep leftovers that are no longer in the IR |
+| `--wait-background` | wait for the run's background job (images, containers) |
+| `--save-ir FILE` | also write the IR that was sent to this file |
+| `--port N` | the router's ssh port |
+| `--pex FILE` | deploy this PEX instead of the carried one (no hash check) |
+| `--force` | deploy the runtime even when the router already runs it |
+| `--no-deploy` | never deploy: the router must already run this package's runtime |
+
+A topology with several hosts: one `deploy` per router with the same
+topology; each applies its own part of the IR (`--chassis` picks another).
+
+Already have an `ir.json` (from `generate-ir`)? After `deploy --host` has put
+the runtime there, the router's own `fabric` takes it directly:
+
+```sh
+ssh root@ROUTER fabric ir-apply run - < ir.json
+ssh root@ROUTER fabric status          # deployed IR, last apply, jobs
+```
 
 The PEX a release carries is checked against the hash the same version
 recorded (`src/pex_meta.ts`); a mismatch is refused. From a source checkout
-without a carried PEX, `deploy`/`apply` build one with `python3 -m fabric
-bundle`.
+without a carried PEX, `deploy` builds one with `python3 -m fabric bundle`,
+so the line above works from a checkout too, as
+`deno run -A src/cli.ts deploy …`.
 
-**From a checkout**, `scripts/fabric-deploy.sh` does both steps over ssh: it
+### From a checkout
+
+`scripts/fabric-deploy.sh` does both steps over ssh: it
 deploys the runtime to the host, then runs a `fabric` command there with the
 IR on stdin:
 

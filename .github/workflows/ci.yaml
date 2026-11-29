@@ -136,6 +136,61 @@ jobs:
           npm pack --dry-run 2>&1 | tee /tmp/npm-dry-run.txt
           grep -q "assets/fabric.pex" /tmp/npm-dry-run.txt
 
+      # The staged runtime, for the binary job: one PEX, built once here.
+      - name: Keep the staged runtime for the binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-pex
+          path: |
+            assets/fabric.pex
+            src/pex_meta.ts
+          retention-days: 7
+
+  # ADR 0016 §7: the self-contained `ovn-fabric` binary (CLI + library +
+  # runtime, nothing else needed), built natively per Linux architecture
+  # and run there: a user topology outside the checkout that imports
+  # jsr:@adviser/ovn-fabric gets the copy inside, and `deploy` finds the
+  # embedded PEX (it then stops at ssh: nothing listens on port 1).
+  binary:
+    needs: ci
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-latest, name: linux-x64 }
+          - { runner: ubuntu-24.04-arm, name: linux-arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime-pex
+          path: .
+      - name: Build the binary
+        run: scripts/build-binary.sh dist
+      - name: Smoke test — a user's topology, outside the checkout
+        run: |
+          set -euo pipefail
+          bin="$PWD/dist/ovn-fabric-${{ matrix.name }}"
+          work=$(mktemp -d)
+          sed 's#"../src/mod.ts"#"jsr:@adviser/ovn-fabric"#' examples/minimal-topology.ts > "$work/topology.ts"
+          cd "$work"
+          "$bin" --help
+          "$bin" generate-ir topology.ts > ir.json
+          grep -q '"kind": "infra.host"' ir.json
+          if "$bin" deploy --host root@127.0.0.1 --port 1 > out.txt 2>&1; then
+            cat out.txt; echo "deploy to a closed port succeeded?"; exit 1
+          fi
+          cat out.txt
+          grep -q "cannot reach root@127.0.0.1 over ssh" out.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ovn-fabric-${{ matrix.name }}
+          path: dist/ovn-fabric-${{ matrix.name }}
+          retention-days: 7
+
   # Release gate: the real network test on EC2 (ec2-net-test.yml) has to
   # pass before anything is published. Tag pushes only.
   ec2-net-test:
@@ -148,11 +203,11 @@ jobs:
     secrets: inherit
 
   publish:
-    needs: [ci, ec2-net-test]
+    needs: [ci, binary, ec2-net-test]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write # the GitHub release with the binaries
       id-token: write # required for OIDC trusted publishing (npm + JSR), no secrets needed
 
     steps:
@@ -200,6 +255,24 @@ jobs:
 
       - name: Publish to JSR (OIDC)
         run: npx deno publish --allow-dirty
+
+      # ADR 0016 §7: the binaries, with the same staged PEX as npm and JSR.
+      # Cross-compiled here (the binary job built and ran both natively).
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Build the Linux binaries
+        run: |
+          scripts/build-binary.sh release x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+          (cd release && sha256sum ovn-fabric-* > SHA256SUMS && cat SHA256SUMS)
+      - name: GitHub release with the binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          gh release view "$tag" >/dev/null 2>&1 \
+            || gh release create "$tag" --title "$tag" --notes "ovn-fabric $tag"
+          gh release upload "$tag" release/ovn-fabric-* release/SHA256SUMS --clobber
 
       # No post-publish npx smoke test here (removed 2026-07-06): it
       # failed in this exact CI environment with "ovn-fabric: not

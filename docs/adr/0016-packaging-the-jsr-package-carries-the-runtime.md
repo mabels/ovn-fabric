@@ -111,28 +111,44 @@ Whenever `pex_meta.ts` carries a hash (a release), 2 and 3 must match it.
 
 ### 4. Deploying from the TS CLI
 
-Two commands (`src/cli.ts`, `src/remote.ts`):
+One command (`src/cli.ts`, `src/remote.ts`), for everything that goes onto a
+host:
 
 ```
-ovn-fabric deploy root@host [--port N] [--pex FILE] [--force]
-ovn-fabric apply topology.ts root@host [--runtime k=v …] [--dry-run] [same options]
+ovn-fabric deploy --host root@host [--topology FILE [--action run|create|delete]
+                  [--runtime k=v …] [--chassis NAME] [--dry-run] [--no-cleanup]
+                  [--wait-background] [--save-ir FILE]]
+                  [--port N] [--pex FILE] [--force | --no-deploy]
 ```
 
-They do what `runtime_store.deploy` does today, without Python on the admin
-machine:
+It does what `runtime_store.deploy` does today, without Python on the admin
+machine, and then hands over the IR:
 
-1. `ssh target /usr/local/bin/fabric version` → the hash of the runtime that
+1. With `--topology`: build the IR here (as `generate-ir`), before the host
+   is touched; `--save-ir` keeps a copy.
+2. `ssh host /usr/local/bin/fabric version` → the hash of the runtime that
    is *running* (nothing deployed or not answering: "differs"). If it is the
-   PEX's hash, nothing is deployed (unless `--force`).
-2. `ssh target python3 -c …` → its version must be ≥ `pex_meta.minPython`,
+   PEX's hash, nothing is deployed (unless `--force`). `--no-deploy` never
+   deploys and fails when the host runs another runtime.
+3. `ssh host python3 -c …` → its version must be ≥ `pex_meta.minPython`,
    or the CLI stops with a clear error before copying anything.
-3. `scp` the PEX to `/tmp/ovn-fabric-<hash16>.pex`, then
-   `ssh target python3 /tmp/… runtime-install` (and remove the file).
+4. `scp` the PEX to `/tmp/ovn-fabric-<hash16>.pex`, then
+   `ssh host python3 /tmp/… runtime-install` (and remove the file).
    Everything else, including the store, refs, unit, restart, the `version`
    check and rollback, stays on the host, exactly as ADR 0012 describes.
-4. `apply` only: the topology → IR here (as `generate-ir`), sent on stdin to
-   `ssh target /usr/local/bin/fabric ir-apply run -`, which stores it,
-   deploys it and converges to it.
+5. With `--topology`: the IR on stdin to
+   `ssh host /usr/local/bin/fabric ir-apply <action> -` (`run` by default;
+   `--chassis` becomes its `--host`, the IR's host name), which stores it
+   and applies it.
+
+`--host` is the ssh target, as a user reads it. The IR's host name, which
+`ir-apply` calls `--host`, is `--chassis` here (the topology's
+`chassis.name`). Without `--topology` only the runtime is deployed; the IR
+options then are an error. (An earlier `apply <topology> <target>` was
+folded into this before any release, 2026-11-29.)
+
+The npm shim grants Deno `--allow-run=ssh,scp`, and `--allow-write` only for
+the path given to `--save-ir`.
 
 ssh's own failure (exit 255: unreachable, login refused) is reported as
 "cannot reach", not mistaken for an answer from the host. The npm shim grants
@@ -181,14 +197,50 @@ placeholder with no hash, and `assets/` is gitignored.
     pins those unversioned specifiers (which `TOPOLOGY_SECRETS_TS` uses too)
     to the rc. Outside, so the checkout's `deno.json` (mapping them to
     `./src`) does not apply. Per pair:
-    `npx -p @adviser/ovn-fabric@<rc> ovn-fabric generate-ir …` (the IR kept
-    for debugging) and `… apply topology.ts root@<tested> --host <hostname>
-    --no-cleanup --wait-background`. That covers the npm tarball, the shim
-    and its permissions, the carried PEX, `deploy`/`apply` and the Python
-    check on every distro. Without `--package`, `matrix.ts` still deploys
+    `npx -p @adviser/ovn-fabric@<rc> ovn-fabric deploy --host root@<tested>
+    --topology topology.ts --chassis <hostname> --no-cleanup
+    --wait-background --save-ir <file>` (the IR kept for debugging). That
+    covers the npm tarball, the shim and its permissions, the carried PEX,
+    `deploy` and the Python check on every distro. Without `--package`, `matrix.ts` still deploys
     from the checkout.
   - The final `publish` job still builds its PEX anew. Builds have been
     byte-identical so far, but the release does not yet reuse the rc's PEX.
+
+### 7. The self-contained binary (Linux first)
+
+Node or Deno on the admin's machine only moves the "install something"
+problem there — and a box that bootstraps itself (no workstation at all)
+has neither. So each release also ships **one file per platform**:
+`ovn-fabric-<os>-<arch>`, made by `deno compile` (`scripts/build-binary.sh`):
+
+- the CLI, the library a topology imports (`jsr:@adviser/ovn-fabric` and
+  `/secret-types`, mapped by `deno.json` to the copy inside, included with
+  `--include`), and the runtime (`assets/fabric.pex`, the staged one, checked
+  against `pex_meta.ts` as any release copy is);
+- nothing to install: download, run, delete. It runs on the workstation and
+  on the router itself (tested on `net-offline`, a Debian 13 container with
+  neither Node nor Deno);
+- about 72 MB, of which ~68 MB is Deno itself.
+
+Limits: a topology may import only ovn-fabric and its own relative files —
+anything else (`jsr:@std/…`, npm) is not inside, and fails with "Module not
+found". `serve-graph` needs `deno bundle` and does not work from the binary;
+`generate-pytypes` is a development command.
+
+Built from a staging directory holding only `src/`, `assets/` and
+`deno.json`, without the lockfile: in the repository root the `package.json`
+and `deno.lock` put every npm package of the repository into the binary
+(242 MB: eslint, the AWS SDK, the `deno` npm package itself). The cost: the
+binary's npm versions follow `deno.json`'s ranges (and its
+`minimumDependencyAge`), not the lockfile.
+
+CI: every push builds the binary **natively** on x64 and arm64 runners from
+the PEX the `ci` job staged, and runs it — a topology outside the checkout
+importing `jsr:@adviser/ovn-fabric`, `generate-ir`, and `deploy` to a closed
+port (it must find the embedded PEX and stop at ssh). A tag cross-compiles
+both from the publish job's staged PEX and attaches them, with `SHA256SUMS`,
+to the GitHub release. macOS and Windows come later: they need their own
+answers (signing, Gatekeeper, SmartScreen).
 
 ## Spike (2026-11-29, Deno 2.9.8, nothing published)
 

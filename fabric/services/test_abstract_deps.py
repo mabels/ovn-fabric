@@ -18,7 +18,7 @@ from .abstract_deps import AbstractDeps
 from .dep_config import DAEMON_JSON
 from .sysdeps import SystemDeps
 from .test_dep_config import FakeHost
-from .test_sysdeps import FakeApt, FakeSleep, _stamp
+from .test_sysdeps import FakeApt, FakeSleep, _state
 
 READY, FAILED, TIMEOUT = g.SystemDepState.ready, g.SystemDepState.failed, g.SystemDepState.timeout
 DNF = g.PackageManager.dnf
@@ -47,7 +47,7 @@ class FakeSystemd:
 async def _client(apt: FakeApt, systemd: FakeSystemd | None = None) -> AsyncIterator[Peer]:
     runtime = Runtime()
     runtime.register(
-        SystemDeps([apt], stamp=_stamp(0), sleep=FakeSleep()).service(),
+        SystemDeps([apt], state=_state(0), sleep=FakeSleep()).service(),
         AbstractDeps(runtime.client, systemd=systemd or FakeSystemd()).service(),
     )
     stop = asyncio.Event()
@@ -273,7 +273,7 @@ class ConfigPhaseTest(unittest.TestCase):
             runtime = Runtime()
             apt = FakeApt()
             runtime.register(
-                SystemDeps([apt], stamp=_stamp(0), sleep=FakeSleep()).service(),
+                SystemDeps([apt], state=_state(0), sleep=FakeSleep()).service(),
                 AbstractDeps(runtime.client, systemd=FakeSystemd(), host=host).service(),
             )
             stop = asyncio.Event()

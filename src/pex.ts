@@ -8,6 +8,8 @@
 //      https://jsr.io/@adviser/ovn-fabric/<version>/assets/fabric.pex, kept
 //      in a cache by hash afterwards; in a source checkout a local file;
 //   4. only in a source checkout: a fresh `python3 -m fabric bundle`.
+// In the self-contained binary (scripts/build-binary.sh), 3 is the PEX
+// compiled into it; there is no checkout to bundle from.
 // Whenever PEX_META carries a hash (a release), 2 and 3 must match it.
 
 import { fileURLToPath } from "node:url";
@@ -162,7 +164,7 @@ export async function localPex(
     return { path, sha256, bytes: bytes.length, source: asset.href };
   }
 
-  const root = checkoutRoot();
+  const root = Deno.build.standalone ? undefined : checkoutRoot();
   if (root !== undefined && meta.sha256 === "") return bundleFromCheckout(root);
   throw new Error(
     `this package carries no runtime (${asset.href} is missing): ` +

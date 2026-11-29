@@ -708,11 +708,31 @@ async def _status(args: argparse.Namespace) -> int:
         if c.nextRestart:
             line += f", next try {_clock(c.nextRestart)}"
         print(line)
+    _print_packages()
     down = any(c.state != "running" for c in res.containers)
     failed = any(
         t is not None and t.state is g.TrackState.failed for t in (res.lastApply, res.background)
     )
     return 1 if down or failed else 0
+
+
+def _print_packages() -> None:
+    """The package state (fabric/services/sysdeps.py, STATE_FILE): when each
+    manager last refreshed its index, and which repository is still waiting
+    for a refresh — read here, on the host, from the file the runtime keeps."""
+    from .services.sysdeps import STATE_FILE, PackageState
+
+    if not Path(STATE_FILE).is_file():
+        return
+    state = PackageState(STATE_FILE)
+    for manager in state.managers():
+        last = state.last_refresh(manager)
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(last)) if last else "never"
+        line = f"packages {manager}: index refreshed {when}"
+        pending = [r for r in state.repos(manager) if state.repo_written(manager, r) > last]
+        if pending:
+            line += f", waiting for a refresh: {', '.join(pending)}"
+        print(line)
 
 
 async def _deploy(args: argparse.Namespace) -> int:

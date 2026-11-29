@@ -7,7 +7,7 @@
 //        - prepare the tester (segments + ISP --use-host)
 //        - deploy the fabric to the tested host
 //          (generate-ir | fabric-deploy.sh … ir-apply run --wait-background,
-//          or with --package V: the published npm package's `apply`)
+//          or with --package V: the published npm package's `deploy`)
 //        - run the post-deploy connectivity tests from the tester
 //      streaming each command as [<pair> tester] or [<pair> tested], by the
 //      host it runs on
@@ -22,7 +22,7 @@
 // IP; SSH to the tested host uses its *public* IP.
 //
 // --package <version> (ADR 0016): deploy the way a user does — the CLI from
-// npm (`npx -p @adviser/ovn-fabric@<version> ovn-fabric apply …`, which runs
+// npm (`npx -p @adviser/ovn-fabric@<version> ovn-fabric deploy …`, which runs
 // that version's JSR module and deploys the fabric.pex the npm package
 // carries), not from this checkout. CI publishes a release candidate just
 // before (ec2-net-test.yml, job publish-rc).
@@ -624,7 +624,7 @@ const cmd = command({
     package: option({
       long: "package",
       description: "deploy with this published version of " +
-        "@adviser/ovn-fabric (npx … apply), not from the checkout",
+        "@adviser/ovn-fabric (npx … deploy), not from the checkout",
       type: optional(string),
     }),
     skipDeploy: flag({
@@ -995,18 +995,18 @@ const cmd = command({
             ` --runtime ${shq(`chassis.name=${chassisName}`)}` +
             ` --runtime ${shq(`chassis.ipv4=${info.tested.privateIpv4}`)}` +
             secretsArg;
-          // --package: the IR (kept for debugging) and the deploy both from
-          // the published package; generate-ir and apply build the same IR.
-          const npx = (cmd: string) =>
-            `PATH=${shq(wrap.path)} npx --yes -p ${
-              shq(`${PACKAGE}@${a.package}`)
-            } ovn-fabric ${cmd}${runtimeArgs}`;
+          // --package: one `deploy` of the published package — runtime
+          // check/deploy, IR, ir-apply run; the IR kept for debugging.
           const deployCmd = a.package !== undefined
-            ? `set -o pipefail; cd ${shq(await ensureUserDir(a.package))} && ` +
-              npx("generate-ir") + ` topology.ts > ${shq(irFile)} && ` +
-              npx("apply") +
-              ` topology.ts root@${info.tested.publicIpv4}` +
-              ` --host ${shq(chassisName)} --no-cleanup --wait-background`
+            ? `cd ${shq(await ensureUserDir(a.package))} && ` +
+              `PATH=${shq(wrap.path)} npx --yes -p ${
+                shq(`${PACKAGE}@${a.package}`)
+              } ovn-fabric deploy` +
+              ` --host root@${info.tested.publicIpv4}` +
+              ` --topology topology.ts` +
+              runtimeArgs +
+              ` --chassis ${shq(chassisName)} --no-cleanup --wait-background` +
+              ` --save-ir ${shq(irFile)}`
             : `deno run -A src/cli.ts generate-ir --runtime ctx=test` +
               ` --runtime ${shq(`chassis.name=${chassisName}`)}` +
               ` --runtime ${shq(`chassis.ipv4=${info.tested.privateIpv4}`)}` +

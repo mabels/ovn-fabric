@@ -16,6 +16,7 @@ import {
   flag,
   multioption,
   number,
+  oneOf,
   option,
   optional,
   positional,
@@ -31,7 +32,7 @@ import { buildJsonSchema } from "./protocol.ts";
 import { buildRawJsonSchema } from "./raw.ts";
 import { localPex } from "./pex.ts";
 import { PEX_META } from "./pex_meta.ts";
-import { applyIr, deploy, type SshTarget } from "./remote.ts";
+import { applyIr, deploy, expectRunning, type SshTarget } from "./remote.ts";
 import { parseRuntimeArgs, setRuntimeArgs } from "./runtime.ts";
 import type { NetworkDefinition } from "./define.ts";
 import type { Host, InterfaceKind } from "./types.ts";
@@ -407,35 +408,13 @@ const generatePytypes = command({
   },
 });
 
-// ── deploy / apply: the runtime and the IR onto a host (ADR 0016 §4) ──
-// The PEX is the one this package carries (src/pex.ts); ssh and scp are the
-// system's, so ~/.ssh/config, keys and agents work as usual.
-const sshArgs = {
-  target: positional({
-    type: string,
-    displayName: "target",
-    description: "The host over ssh, e.g. root@192.168.128.32",
-  }),
-  port: option({
-    long: "port",
-    type: optional(number),
-    description: "The host's ssh port (default 22)",
-  }),
-  pex: option({
-    long: "pex",
-    type: optional(string),
-    description: "Deploy this PEX file instead of the one this package carries",
-  }),
-  force: flag({
-    long: "force",
-    type: boolean,
-    description: "Deploy even when the host already runs this runtime",
-  }),
-};
-
-function sshTarget(target: string, port: number | undefined): SshTarget {
-  return port !== undefined ? { target, port } : { target };
-}
+// ── deploy: the runtime and the IR onto a host (ADR 0016 §4) ──────
+// One command for everything that goes onto a host: the runtime (this
+// package's fabric.pex, src/pex.ts) is checked every time and deployed when
+// the host runs another one; with --topology, the IR built from it is then
+// handed to `fabric ir-apply <action>` there. ssh and scp are the system's,
+// so ~/.ssh/config, keys and agents work as usual.
+const ACTIONS = ["run", "create", "delete"] as const;
 
 /** A refused or missing PEX is an error message, not a stack trace. */
 async function reported(work: () => Promise<number>): Promise<void> {
@@ -450,81 +429,122 @@ async function reported(work: () => Promise<number>): Promise<void> {
 
 const deployCmd = command({
   name: "deploy",
-  description: "Make the runtime this package carries (fabric.pex) the " +
-    "deployed runtime of a host — skipped when the host already runs it.",
-  args: sshArgs,
-  handler: ({ target, port, pex, force }) =>
-    reported(async () =>
-      deploy(sshTarget(target, port), await localPex(pex), {
-        force,
-        minPython: PEX_META.minPython,
-      })
-    ),
-});
-
-const applyCmd = command({
-  name: "apply",
-  description: "Topology → IR here, then onto a host: deploy the runtime " +
-    "if it does not run there yet, and `fabric ir-apply run` the IR.",
+  description: "Onto a host: make sure it runs this package's runtime " +
+    "(deployed only when it runs another one), then — with --topology — " +
+    "build the IR here and `fabric ir-apply <action>` it there.",
   args: {
-    configPath: positional({
+    host: option({
+      long: "host",
       type: string,
-      displayName: "config-path",
-      description: "Path to a topology config module (e.g. config/topology.ts)",
+      description: "The host over ssh, e.g. root@192.0.2.10",
     }),
-    ...sshArgs,
+    topology: option({
+      long: "topology",
+      type: optional(string),
+      description: "A topology config module (e.g. config/topology.ts); " +
+        "without it, only the runtime is deployed",
+    }),
+    action: option({
+      long: "action",
+      type: optional(oneOf(ACTIONS)),
+      description: "What the host does with the IR: run (converge to it, " +
+        "the default), create, or delete (rewind it)",
+    }),
     runtime: runtimeArgs,
+    chassis: option({
+      long: "chassis",
+      type: optional(string),
+      description: "Which of the IR's hosts the runtime applies " +
+        "(ir-apply --host; default: the runtime's hostname)",
+    }),
     dryRun: flag({
       long: "dry-run",
       type: boolean,
-      description: "ir-apply run --dry-run: describe what it would do",
-    }),
-    host: option({
-      long: "host",
-      type: optional(string),
-      description: "ir-apply run --host: which of the IR's hosts " +
-        "(default: the runtime's)",
+      description: "ir-apply --dry-run: describe what it would do",
     }),
     noCleanup: flag({
       long: "no-cleanup",
       type: boolean,
-      description: "ir-apply run --no-cleanup: keep the leftovers",
+      description: "ir-apply --no-cleanup: keep the leftovers",
     }),
     waitBackground: flag({
       long: "wait-background",
       type: boolean,
-      description: "ir-apply run --wait-background: wait for the run's " +
+      description: "ir-apply --wait-background: wait for the run's " +
         "background job",
     }),
+    saveIr: option({
+      long: "save-ir",
+      type: optional(string),
+      description: "Also write the IR sent to the host to this file",
+    }),
+    port: option({
+      long: "port",
+      type: optional(number),
+      description: "The host's ssh port (default 22)",
+    }),
+    pex: option({
+      long: "pex",
+      type: optional(string),
+      description: "Deploy this PEX file instead of the one this package " +
+        "carries",
+    }),
+    force: flag({
+      long: "force",
+      type: boolean,
+      description: "Deploy the runtime even when the host already runs it",
+    }),
+    noDeploy: flag({
+      long: "no-deploy",
+      type: boolean,
+      description: "Never deploy the runtime: the host must already run " +
+        "the one this package carries",
+    }),
   },
-  handler: (
-    {
-      configPath,
-      target,
-      port,
-      pex,
-      force,
-      runtime,
-      dryRun,
-      host: irHost,
-      noCleanup,
-      waitBackground,
-    },
-  ) =>
+  handler: (a) =>
     reported(async () => {
-      const net = await loadConfig(configPath, runtime);
-      const ir = JSON.stringify(Object.values(toIR(net)), null, 2);
-      const host = sshTarget(target, port);
-      const deployed = await deploy(host, await localPex(pex), {
-        force,
-        minPython: PEX_META.minPython,
-      });
-      if (deployed !== 0) return deployed;
-      return applyIr(host, ir, {
-        dryRun,
-        ...(irHost !== undefined ? { host: irHost } : {}),
-        noCleanup,
-        waitBackground,
+      if (a.topology === undefined) {
+        const irOnly = [
+          a.action !== undefined && "--action",
+          a.chassis !== undefined && "--chassis",
+          a.dryRun && "--dry-run",
+          a.noCleanup && "--no-cleanup",
+          a.waitBackground && "--wait-background",
+          a.saveIr !== undefined && "--save-ir",
+          a.runtime && Object.keys(a.runtime).length > 0 && "--runtime",
+        ].filter((x): x is string => typeof x === "string");
+        if (irOnly.length > 0) {
+          throw new Error(`${irOnly.join(", ")}: needs --topology`);
+        }
+      }
+      if (a.force && a.noDeploy) {
+        throw new Error("--force and --no-deploy: choose one");
+      }
+      // The IR first: a topology that does not load stops before the host
+      // is touched.
+      let ir: string | undefined;
+      if (a.topology !== undefined) {
+        const net = await loadConfig(a.topology, a.runtime);
+        ir = JSON.stringify(Object.values(toIR(net)), null, 2);
+        if (a.saveIr !== undefined) {
+          await Deno.writeTextFile(a.saveIr, ir + "\n");
+        }
+      }
+      const host: SshTarget = a.port !== undefined
+        ? { target: a.host, port: a.port }
+        : { target: a.host };
+      const ready = a.noDeploy
+        ? await expectRunning(host, PEX_META.sha256)
+        : await deploy(host, await localPex(a.pex), {
+          force: a.force,
+          minPython: PEX_META.minPython,
+        });
+      if (ready !== 0 || ir === undefined) return ready;
+      return applyIr(host, ir, a.action ?? "run", {
+        dryRun: a.dryRun,
+        ...(a.chassis !== undefined ? { chassis: a.chassis } : {}),
+        noCleanup: a.noCleanup,
+        waitBackground: a.waitBackground,
       });
     }),
 });
@@ -538,7 +558,6 @@ const app = subcommands({
     "serve-graph": serveGraph,
     "generate-pytypes": generatePytypes,
     deploy: deployCmd,
-    apply: applyCmd,
   },
 });
 

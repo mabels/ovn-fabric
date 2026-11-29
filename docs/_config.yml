@@ -15,6 +15,7 @@ exclude:
 # The pages in the site header, in this order.
 header_pages:
   - guide/getting-started.md
+  - guide/installation.md
   - guide/topology.md
   - reference.md
   - guide/deploying.md

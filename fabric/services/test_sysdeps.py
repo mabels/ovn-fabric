@@ -3,10 +3,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import json
 import tempfile
 import time
 import unittest
 from collections.abc import AsyncIterator, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -19,7 +21,7 @@ from runtime.transport import connect
 
 from .. import generated as g
 from .packages import Apt, Repo
-from .sysdeps import UPDATE_EVERY, SystemDeps
+from .sysdeps import UPDATE_EVERY, PackageState, SystemDeps, _iso, repo_sha256
 
 READY, FAILED, TIMEOUT = g.SystemDepState.ready, g.SystemDepState.failed, g.SystemDepState.timeout
 
@@ -112,10 +114,21 @@ class FakeSleep:
             await asyncio.Event().wait()
 
 
-def _stamp(age: float) -> str:
-    path = Path(tempfile.mkdtemp()) / "last-apt-update"
-    path.write_text(str(time.time() - age))
+def _state(age: float, repos: dict[str, Any] | None = None) -> str:
+    """A package state document whose apt index was refreshed `age`
+    seconds ago (with these repository entries)."""
+    path = Path(tempfile.mkdtemp()) / "packages.json"
+    section = {"lastRefresh": _iso(time.time() - age), "repos": repos or {}}
+    path.write_text(json.dumps({"apt": section}))
     return str(path)
+
+
+def _last_refresh(state: str) -> float:
+    doc = json.loads(Path(state).read_text())
+    return datetime.fromisoformat(doc["apt"]["lastRefresh"]).timestamp()
+
+
+NFV = g.DepRepo(kind="dep.repo", id="nfv", baseurl="https://example.invalid/nfv")
 
 
 @contextlib.asynccontextmanager
@@ -155,7 +168,7 @@ class ResolveTest(unittest.TestCase):
     def test_an_installed_dep_is_ready_without_apt(self) -> None:
         async def run() -> None:
             apt = FakeApt(installed={"curl": "8.5.0"})
-            async with _client(SystemDeps([apt], stamp=_stamp(0), sleep=FakeSleep())) as client:
+            async with _client(SystemDeps([apt], state=_state(0), sleep=FakeSleep())) as client:
                 request = await client.request(_req("curl"))
                 seen = [msg async for msg in request]
             self.assertEqual(apt.calls, [])
@@ -169,20 +182,20 @@ class ResolveTest(unittest.TestCase):
     def test_a_missing_dep_is_installed_after_a_stale_update(self) -> None:
         async def run() -> None:
             apt = FakeApt()
-            stamp = _stamp(UPDATE_EVERY + 1)
-            async with _client(SystemDeps([apt], stamp=stamp, sleep=FakeSleep())) as client:
+            state = _state(UPDATE_EVERY + 1)
+            async with _client(SystemDeps([apt], state=state, sleep=FakeSleep())) as client:
                 res = await client.ask(_req("jq"), timeout=5)
             self.assertEqual(_states(res.body), {"jq": READY})
             self.assertIn(("install", "jq"), apt.calls)
             self.assertLess(apt.calls.index(("update",)), apt.calls.index(("install", "jq")))
-            self.assertGreater(float(Path(stamp).read_text()), time.time() - 60)
+            self.assertGreater(_last_refresh(state), time.time() - 60)
 
         asyncio.run(run())
 
     def test_fresh_lists_are_not_updated_again(self) -> None:
         async def run() -> None:
             apt = FakeApt()
-            async with _client(SystemDeps([apt], stamp=_stamp(60), sleep=FakeSleep())) as client:
+            async with _client(SystemDeps([apt], state=_state(60), sleep=FakeSleep())) as client:
                 await client.ask(_req("jq"), timeout=5)
             self.assertEqual(apt.calls, [("install", "jq")])
 
@@ -192,7 +205,7 @@ class ResolveTest(unittest.TestCase):
         async def run() -> None:
             apt = FakeApt()
             apt.gate = asyncio.Event()
-            async with _client(SystemDeps([apt], stamp=_stamp(0), sleep=FakeSleep())) as client:
+            async with _client(SystemDeps([apt], state=_state(0), sleep=FakeSleep())) as client:
                 first = await client.request(_req("curl", "jq"))
                 second = await client.request(_req("jq", "iproute2"))
                 await asyncio.sleep(0.01)
@@ -210,7 +223,7 @@ class ResolveTest(unittest.TestCase):
             apt = FakeApt()
             apt.transient = 6  # every attempt
             sleep = FakeSleep()
-            async with _client(SystemDeps([apt], stamp=_stamp(0), sleep=sleep)) as client:
+            async with _client(SystemDeps([apt], state=_state(0), sleep=sleep)) as client:
                 with self.assertLogs("fabric.sysdeps", "WARNING"):
                     res = await client.ask(_req("jq"), timeout=5)
             self.assertEqual(_states(res.body), {"jq": FAILED})
@@ -225,7 +238,7 @@ class ResolveTest(unittest.TestCase):
             apt = FakeApt()
             apt.transient = 1
             sleep = FakeSleep()
-            async with _client(SystemDeps([apt], stamp=_stamp(0), sleep=sleep)) as client:
+            async with _client(SystemDeps([apt], state=_state(0), sleep=sleep)) as client:
                 with self.assertLogs("fabric.sysdeps", "WARNING"):
                     request = await client.request(_req("jq"))
                     events = [event async for event in request]
@@ -244,7 +257,7 @@ class ResolveTest(unittest.TestCase):
         async def run() -> None:
             apt = FakeApt(broken=["nope"])
             sleep = FakeSleep()
-            async with _client(SystemDeps([apt], stamp=_stamp(0), sleep=sleep)) as client:
+            async with _client(SystemDeps([apt], state=_state(0), sleep=sleep)) as client:
                 with self.assertLogs("fabric.sysdeps", "WARNING"):
                     res = await client.ask(_req("nope"), timeout=5)
             self.assertEqual(_states(res.body), {"nope": FAILED})
@@ -257,7 +270,7 @@ class ResolveTest(unittest.TestCase):
     def test_one_bad_package_only_fails_itself(self) -> None:
         async def run() -> None:
             apt = FakeApt(broken=["nope"])
-            async with _client(SystemDeps([apt], stamp=_stamp(0), sleep=FakeSleep())) as client:
+            async with _client(SystemDeps([apt], state=_state(0), sleep=FakeSleep())) as client:
                 with self.assertLogs("fabric.sysdeps", "WARNING"):
                     res = await client.ask(_req("jq", "nope", "curl"), timeout=5)
             self.assertEqual(_states(res.body), {"jq": READY, "nope": FAILED, "curl": READY})
@@ -277,7 +290,7 @@ class ResolveTest(unittest.TestCase):
         async def run() -> None:
             apt = FakeApt()
             apt.gate = asyncio.Event()
-            async with _client(SystemDeps([apt], stamp=_stamp(0), sleep=FakeSleep())) as client:
+            async with _client(SystemDeps([apt], state=_state(0), sleep=FakeSleep())) as client:
                 res = await client.ask(_req("jq", timeout=0.05), timeout=5)
                 self.assertEqual(_states(res.body), {"jq": TIMEOUT})
                 apt.gate.set()
@@ -287,15 +300,61 @@ class ResolveTest(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_repositories_are_ensured_before_packages(self) -> None:
+    def test_a_new_repository_is_ensured_and_refreshed_before_packages(self) -> None:
         async def run() -> None:
             apt = FakeApt()
-            repo = g.DepRepo(kind="dep.repo", id="nfv", baseurl="https://example.invalid/nfv")
-            req = dataclasses.replace(_req("jq"), repositories=[repo])
-            async with _client(SystemDeps([apt], stamp=_stamp(60), sleep=FakeSleep())) as client:
+            req = dataclasses.replace(_req("jq"), repositories=[NFV])
+            async with _client(SystemDeps([apt], state=_state(60), sleep=FakeSleep())) as client:
                 res = await client.ask(req, timeout=5)
             self.assertEqual(_states(res.body), {"jq": READY})
             self.assertEqual(apt.calls, [("repos", "nfv"), ("update",), ("install", "jq")])
+
+        asyncio.run(run())
+
+    def test_an_unchanged_repository_needs_no_refresh(self) -> None:
+        async def run() -> None:
+            apt = FakeApt()
+            known = {"nfv": {"written": _iso(time.time() - 120), "sha256": repo_sha256(NFV)}}
+            req = dataclasses.replace(_req("jq"), repositories=[NFV])
+            state = _state(60, known)
+            async with _client(SystemDeps([apt], state=state, sleep=FakeSleep())) as client:
+                await client.ask(req, timeout=5)
+            self.assertEqual(apt.calls, [("repos", "nfv"), ("install", "jq")])
+
+        asyncio.run(run())
+
+    def test_a_changed_repository_is_refreshed(self) -> None:
+        async def run() -> None:
+            apt = FakeApt(installed={"jq": "1.7"})
+            old = dataclasses.replace(NFV, baseurl="https://example.invalid/old")
+            known = {"nfv": {"written": _iso(time.time() - 120), "sha256": repo_sha256(old)}}
+            req = dataclasses.replace(_req("jq"), repositories=[NFV])
+            state = _state(60, known)
+            async with _client(SystemDeps([apt], state=state, sleep=FakeSleep())) as client:
+                await client.ask(req, timeout=5)
+            self.assertEqual(apt.calls, [("repos", "nfv"), ("update",)])
+            doc = json.loads(Path(state).read_text())
+            self.assertEqual(doc["apt"]["repos"]["nfv"]["sha256"], repo_sha256(NFV))
+
+        asyncio.run(run())
+
+    def test_a_repository_written_offline_is_refreshed_later(self) -> None:
+        """Written, but the refresh failed (no network): the next request
+        catches up, although the repository itself is unchanged by then."""
+
+        async def run() -> None:
+            apt = FakeApt(installed={"jq": "1.7"})
+            apt.update_fails = 6  # every attempt of the first refresh
+            req = dataclasses.replace(_req("jq"), repositories=[NFV])
+            state = _state(60)
+            with self.assertLogs("fabric.sysdeps", "WARNING"):
+                async with _client(SystemDeps([apt], state=state, sleep=FakeSleep())) as client:
+                    with self.assertRaises(RemoteError):
+                        await client.ask(req, timeout=5)
+                    apt.calls.clear()
+                    await client.ask(req, timeout=5)
+            self.assertEqual(apt.calls, [("repos", "nfv"), ("update",)])
+            self.assertGreater(_last_refresh(state), time.time() - 60)
 
         asyncio.run(run())
 
@@ -304,7 +363,7 @@ class ResolveTest(unittest.TestCase):
             apt = FakeApt(broken_repos=["nfv"])
             repo = g.DepRepo(kind="dep.repo", id="nfv", baseurl="https://example.invalid/nfv")
             req = dataclasses.replace(_req("jq"), repositories=[repo])
-            async with _client(SystemDeps([apt], stamp=_stamp(60), sleep=FakeSleep())) as client:
+            async with _client(SystemDeps([apt], state=_state(60), sleep=FakeSleep())) as client:
                 with self.assertRaises(RemoteError) as caught:
                     await client.ask(req, timeout=5)
             self.assertEqual(caught.exception.code, "failed")
@@ -316,7 +375,7 @@ class ResolveTest(unittest.TestCase):
     def test_a_bad_package_name_is_refused(self) -> None:
         async def run() -> None:
             apt = FakeApt()
-            async with _client(SystemDeps([apt], stamp=_stamp(0), sleep=FakeSleep())) as client:
+            async with _client(SystemDeps([apt], state=_state(0), sleep=FakeSleep())) as client:
                 with self.assertRaises(RemoteError) as caught:
                     await client.ask(_req("curl", "-o=APT::Get::Foo"), timeout=5)
             self.assertEqual(caught.exception.code, "bad-request")
@@ -330,7 +389,7 @@ class OutputTest(unittest.TestCase):
         async def run() -> None:
             apt = FakeApt()
             apt.gate = asyncio.Event()
-            async with _client(SystemDeps([apt], stamp=_stamp(0), sleep=FakeSleep())) as client:
+            async with _client(SystemDeps([apt], state=_state(0), sleep=FakeSleep())) as client:
                 first = await client.request(_req("curl", "jq"))
                 second = await client.request(_req("jq"))  # joins the same job
                 await asyncio.sleep(0.01)
@@ -360,7 +419,7 @@ class OutputTest(unittest.TestCase):
 class RefreshTest(unittest.TestCase):
     def test_a_package_manager_without_an_implementation_is_refused(self) -> None:
         async def run() -> None:
-            async with _client(SystemDeps([FakeApt()], stamp=_stamp(0), sleep=FakeSleep())) as c:
+            async with _client(SystemDeps([FakeApt()], state=_state(0), sleep=FakeSleep())) as c:
                 req = dataclasses.replace(_req("curl"), packageManager=g.PackageManager.dnf)
                 with self.assertRaisesRegex(RemoteError, "no package manager 'dnf'"):
                     await c.ask(req, timeout=5)
@@ -370,7 +429,7 @@ class RefreshTest(unittest.TestCase):
     def test_the_regular_refresh_updates_and_upgrades_what_it_knows(self) -> None:
         async def run() -> None:
             apt = FakeApt(installed={"curl": "8.5.0"})
-            sysdeps = SystemDeps([apt], stamp=_stamp(60), sleep=FakeSleep())
+            sysdeps = SystemDeps([apt], state=_state(60), sleep=FakeSleep())
             async with _client(sysdeps) as client:
                 await client.ask(_req("curl"), timeout=5)
             apt.calls.clear()
@@ -383,7 +442,7 @@ class RefreshTest(unittest.TestCase):
         async def run() -> None:
             apt = FakeApt()
             async with _client(
-                SystemDeps([apt], stamp=_stamp(UPDATE_EVERY + 1), sleep=FakeSleep())
+                SystemDeps([apt], state=_state(UPDATE_EVERY + 1), sleep=FakeSleep())
             ):
                 await asyncio.sleep(0.05)
             self.assertEqual(apt.calls, [])
@@ -393,8 +452,8 @@ class RefreshTest(unittest.TestCase):
     def test_the_first_ready_dep_starts_a_due_refresh(self) -> None:
         async def run() -> None:
             apt = FakeApt(installed={"curl": "8.5.0"})
-            stale = _stamp(UPDATE_EVERY + 1)
-            async with _client(SystemDeps([apt], stamp=stale, sleep=FakeSleep())) as client:
+            stale = _state(UPDATE_EVERY + 1)
+            async with _client(SystemDeps([apt], state=stale, sleep=FakeSleep())) as client:
                 await client.ask(_req("curl"), timeout=5)  # installed: no apt for the request
                 for _ in range(100):
                     if ("upgrade", "curl") in apt.calls:
@@ -410,8 +469,8 @@ class RefreshTest(unittest.TestCase):
             apt.update_fails = 6  # every attempt of the first refresh
             sleep = FakeSleep()
             with self.assertLogs("fabric.sysdeps", "WARNING"):
-                stale = _stamp(UPDATE_EVERY + 1)
-                async with _client(SystemDeps([apt], stamp=stale, sleep=sleep)) as client:
+                stale = _state(UPDATE_EVERY + 1)
+                async with _client(SystemDeps([apt], state=stale, sleep=sleep)) as client:
                     await client.ask(_req("curl"), timeout=5)
                     for _ in range(200):
                         if apt.calls.count(("update",)) >= 7:
@@ -421,6 +480,27 @@ class RefreshTest(unittest.TestCase):
             self.assertEqual(sleep.delays[:6], [5, 10, 20, 40, 80, 3600])
 
         asyncio.run(run())
+
+
+class PackageStateTest(unittest.TestCase):
+    def test_the_old_stamp_is_read_once_for_an_unknown_manager(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        (root / "last-apt-update").write_text(str(time.time() - 300))
+        state = PackageState(str(root / "packages.json"), str(root / "last-{manager}-update"))
+        self.assertAlmostEqual(state.last_refresh("apt"), time.time() - 300, delta=5)
+        self.assertEqual(state.last_refresh("dnf"), 0.0)
+
+    def test_a_document_is_saved_and_read_back(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        path = str(root / "packages.json")
+        state = PackageState(path, str(root / "none-{manager}"))
+        state.refreshed("dnf", 1_000_000.0)
+        self.assertTrue(state.note_repo("dnf", NFV, 1_000_001.0))
+        self.assertFalse(state.note_repo("dnf", NFV, 1_000_002.0))  # unchanged
+        asyncio.run(state.save())
+        again = PackageState(path, str(root / "none-{manager}"))
+        self.assertEqual(again.last_refresh("dnf"), 1_000_000.0)
+        self.assertEqual(again.repo_written("dnf", "nfv"), 1_000_001.0)
 
 
 if __name__ == "__main__":

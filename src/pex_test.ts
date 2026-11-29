@@ -83,10 +83,20 @@ Deno.test("shellQuote", () => {
   assertEquals(shellQuote("it's"), `'it'\\''s'`);
 });
 
-Deno.test("irApplyArgs passes the matrix's options on", () => {
-  assertEquals(irApplyArgs({}), ["ir-apply", "run", "-"]);
+Deno.test("irApplyArgs: the action and the matrix's options", () => {
+  assertEquals(irApplyArgs("run", {}), ["ir-apply", "run", "-"]);
+  assertEquals(irApplyArgs("delete", { dryRun: true }), [
+    "ir-apply",
+    "delete",
+    "--dry-run",
+    "-",
+  ]);
   assertEquals(
-    irApplyArgs({ host: "h1", noCleanup: true, waitBackground: true }),
+    irApplyArgs("run", {
+      chassis: "h1",
+      noCleanup: true,
+      waitBackground: true,
+    }),
     [
       "ir-apply",
       "run",

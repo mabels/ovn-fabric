@@ -21,7 +21,7 @@ from .docker import Docker
 from .docker_run import DockerRun, run_argv
 from .sysdeps import SystemDeps
 from .test_docker import FakeDocker
-from .test_sysdeps import FakeApt, FakeSleep, _stamp
+from .test_sysdeps import FakeApt, FakeSleep, _state
 
 S = g.ContainerState
 
@@ -83,7 +83,7 @@ async def _runtime(
     runtime = Runtime()
     runtime.register(
         SystemDeps(
-            [FakeApt(installed={"docker.io": "26"})], stamp=_stamp(0), sleep=FakeSleep()
+            [FakeApt(installed={"docker.io": "26"})], state=_state(0), sleep=FakeSleep()
         ).service(),
         AbstractDeps(runtime.client).service(),
         Docker(runtime.client, docker).service(),

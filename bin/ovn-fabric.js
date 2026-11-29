@@ -41,7 +41,7 @@ const denoLauncher = require.resolve("deno/bin.cjs");
 const moduleSpecifier = `jsr:@adviser/ovn-fabric@${pkg.version}/cli`;
 
 // The runtime (fabric.pex) this npm package carries (ADR 0016): handed
-// to the CLI by path, so `deploy`/`apply` fetch nothing from JSR. The CLI
+// to the CLI by path, so `deploy` fetches nothing from JSR. The CLI
 // checks it against the hash its own JSR version carries
 // (src/pex_meta.ts) — both are built by the same release job.
 const path = require("path");
@@ -50,6 +50,18 @@ const env = { ...process.env };
 const pex = path.join(__dirname, "..", "assets", "fabric.pex");
 if (!env.OVN_FABRIC_PEX && fs.existsSync(pex)) env.OVN_FABRIC_PEX = pex;
 
+// `deploy --save-ir FILE` writes that one file, and only that: the shim
+// grants write access to exactly the path given, nothing else.
+const args = process.argv.slice(2);
+const writes = [];
+args.forEach((arg, i) => {
+  if (arg === "--save-ir" && args[i + 1] !== undefined) {
+    writes.push(path.resolve(args[i + 1]));
+  } else if (arg.startsWith("--save-ir=")) {
+    writes.push(path.resolve(arg.slice("--save-ir=".length)));
+  }
+});
+
 const result = spawnSync(
   process.execPath,
   [
@@ -57,11 +69,12 @@ const result = spawnSync(
     "run",
     "--allow-read",
     "--allow-env",
-    // deploy/apply: the system's OpenSSH (src/remote.ts).
+    // deploy: the system's OpenSSH (src/remote.ts).
     "--allow-run=ssh,scp",
+    ...(writes.length > 0 ? [`--allow-write=${writes.join(",")}`] : []),
     "--minimum-dependency-age=0",
     moduleSpecifier,
-    ...process.argv.slice(2),
+    ...args,
   ],
   { stdio: "inherit", env },
 );

@@ -16,7 +16,7 @@ from .. import generated as g
 from .abstract_deps import AbstractDeps
 from .docker import Docker
 from .sysdeps import SystemDeps
-from .test_sysdeps import FakeApt, FakeSleep, _stamp
+from .test_sysdeps import FakeApt, FakeSleep, _state
 
 READY, FAILED = g.ImageState.ready, g.ImageState.failed
 
@@ -58,7 +58,7 @@ class FakeDocker:
 async def _client(apt: FakeApt, docker: FakeDocker, **options: Any) -> AsyncIterator[Peer]:
     runtime = Runtime()
     runtime.register(
-        SystemDeps([apt], stamp=_stamp(0), sleep=FakeSleep()).service(),
+        SystemDeps([apt], state=_state(0), sleep=FakeSleep()).service(),
         AbstractDeps(runtime.client).service(),
         Docker(runtime.client, docker, **options).service(),
     )

@@ -192,24 +192,27 @@ async function deployReached(
   return ran.code;
 }
 
-/** What `apply` passes on to `fabric ir-apply run`. */
+/** What the host does with the IR (`fabric ir-apply <action>`). */
+export type IrAction = "run" | "create" | "delete";
+
+/** What `deploy` passes on to `fabric ir-apply`. */
 export interface ApplyOptions {
   readonly dryRun?: boolean;
-  /** Which of the IR's hosts (default: the runtime's). */
-  readonly host?: string;
+  /** Which of the IR's hosts (ir-apply --host; default: the runtime's). */
+  readonly chassis?: string;
   /** Keep the leftovers. */
   readonly noCleanup?: boolean;
   /** Wait for the run's background job (images, containers). */
   readonly waitBackground?: boolean;
 }
 
-/** `fabric ir-apply run`'s arguments for `opts`, the IR on stdin. */
-export function irApplyArgs(opts: ApplyOptions): string[] {
+/** `fabric ir-apply`'s arguments for `action`, the IR on stdin. */
+export function irApplyArgs(action: IrAction, opts: ApplyOptions): string[] {
   return [
     "ir-apply",
-    "run",
+    action,
     ...(opts.dryRun ? ["--dry-run"] : []),
-    ...(opts.host !== undefined ? ["--host", opts.host] : []),
+    ...(opts.chassis !== undefined ? ["--host", opts.chassis] : []),
     ...(opts.noCleanup ? ["--no-cleanup"] : []),
     ...(opts.waitBackground ? ["--wait-background"] : []),
     "-",
@@ -217,15 +220,57 @@ export function irApplyArgs(opts: ApplyOptions): string[] {
 }
 
 /** Hand `ir` (generate-ir's JSON) to the host's deployed runtime:
- * `fabric ir-apply run` stores it, deploys it and converges to it. */
+ * `fabric ir-apply <action>` stores it and applies it. */
 export async function applyIr(
   t: SshTarget,
   ir: string,
+  action: IrAction,
   opts: ApplyOptions = {},
 ): Promise<number> {
-  const args = irApplyArgs(opts);
-  const ran = await ssh(t, [FABRIC, ...args].map(shellQuote).join(" "), {
-    stdin: new TextEncoder().encode(ir),
-  });
-  return ran.code;
+  try {
+    const ran = reached(
+      t,
+      await ssh(
+        t,
+        [FABRIC, ...irApplyArgs(action, opts)].map(shellQuote).join(" "),
+        {
+          stdin: new TextEncoder().encode(ir),
+        },
+      ),
+    );
+    return ran.code;
+  } catch (e) {
+    if (!(e instanceof Unreachable)) throw e;
+    console.error(`error: ${e.message}`);
+    return 1;
+  }
+}
+
+/** --no-deploy: the host must already run a runtime — `sha256`, when this
+ * package carries one (a source checkout carries none: any runtime). */
+export async function expectRunning(
+  t: SshTarget,
+  sha256: string,
+): Promise<number> {
+  try {
+    const running = await runningHash(t);
+    if (running === undefined) {
+      console.error(
+        `error: ${t.target} runs no runtime (deploy without --no-deploy)`,
+      );
+      return 2;
+    }
+    if (sha256 !== "" && running !== sha256) {
+      console.error(
+        `error: ${t.target} runs sha256:${running}, not this package's ` +
+          `sha256:${sha256} (deploy without --no-deploy)`,
+      );
+      return 2;
+    }
+    return 0;
+  } catch (e) {
+    if (!(e instanceof Unreachable)) throw e;
+    console.error(`error: ${e.message}`);
+    return 1;
+  }
 }
