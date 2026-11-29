@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import importlib
 import json
+import types
 import unittest
+from pathlib import Path
+from typing import Any
 from unittest import mock
 
 mod = importlib.import_module("ladops.iptables")
@@ -208,3 +211,183 @@ class ListRulesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# Captured 2026-11-26 in a throwaway netns: the same security-group rules
+# (a stateful accept, tcp 22 and 8000-8100 from 10.0.0.0/8 to 10.1.2.3, a
+# drop of all but 10.9.0.0/16, an icmp reject, a udp 53 drop in ip6
+# forward, masq out of wan0 in both families, a default drop) written by
+# each style — iptables-nft on Ubuntu 26.04, nft on Ubuntu 26.04 and Rocky 10.
+_TESTDATA = Path(__file__).parent / "testdata"
+
+
+def _captured(name: str) -> list[dict[str, Any]]:
+    text = (_TESTDATA / f"nft-ruleset-{name}.json").read_text()
+    done = types.SimpleNamespace(stdout=text)
+    with mock.patch.object(mod, "run_in_netns", return_value=done):
+        rules: list[dict[str, Any]] = mod.list_rules("ofcap")
+    return rules
+
+
+def _by_chain(rules: list[dict[str, Any]]) -> list[tuple[str, str, dict[str, str], str]]:
+    return [(r["family"], r["chain"], r["fields"], r["action"]) for r in rules]
+
+
+class CapturedRulesetTest(unittest.TestCase):
+    def test_iptables_nft(self) -> None:
+        self.assertEqual(
+            _by_chain(_captured("ubuntu-26.04-iptables-nft")),
+            [
+                # -m conntrack stays an xt match in nft's JSON: its name only
+                ("ip", "INPUT", {"xt": "conntrack"}, "ACCEPT"),
+                (
+                    "ip",
+                    "INPUT",
+                    {"src": "10.0.0.0/8", "dst": "10.1.2.3", "dport": "22", "proto": "tcp"},
+                    "ACCEPT",
+                ),
+                (
+                    "ip",
+                    "INPUT",
+                    {"src": "10.0.0.0/8", "dst": "10.1.2.3", "dport": "8000-8100", "proto": "tcp"},
+                    "ACCEPT",
+                ),
+                ("ip", "INPUT", {"srcNot": "10.9.0.0/16"}, "DROP"),
+                ("ip", "INPUT", {"proto": "icmp"}, "REJECT"),
+                ("ip", "INPUT", {}, "DROP"),
+                ("ip6", "FORWARD", {"src": "fd00::/8", "dport": "53", "proto": "udp"}, "DROP"),
+                ("ip6", "INPUT", {}, "DROP"),
+                ("ip", "POSTROUTING", {"oif": "wan0"}, "MASQUERADE"),
+                ("ip6", "POSTROUTING", {"oif": "wan0"}, "MASQUERADE"),
+            ],
+        )
+
+    def test_nft_reads_alike_on_both_distros(self) -> None:
+        for name in ("ubuntu-26.04-nft", "rocky-10-nft"):
+            rules = _captured(name)
+            self.assertEqual(
+                _by_chain(rules),
+                [
+                    ("ip", "input", {"ctstate": "established,related"}, "ACCEPT"),
+                    (
+                        "ip",
+                        "input",
+                        {"src": "10.0.0.0/8", "dst": "10.1.2.3", "dport": "22", "proto": "tcp"},
+                        "ACCEPT",
+                    ),
+                    (
+                        "ip",
+                        "input",
+                        {
+                            "src": "10.0.0.0/8",
+                            "dst": "10.1.2.3",
+                            "dport": "8000-8100",
+                            "proto": "tcp",
+                        },
+                        "ACCEPT",
+                    ),
+                    ("ip", "input", {"srcNot": "10.9.0.0/16"}, "DROP"),
+                    ("ip", "input", {"proto": "icmp"}, "REJECT"),
+                    ("ip", "input", {}, "DROP"),
+                    ("ip", "postrouting", {"oif": "wan0"}, "MASQUERADE"),
+                    ("ip6", "forward", {"src": "fd00::/8", "dport": "53", "proto": "udp"}, "DROP"),
+                    ("ip6", "postrouting", {"oif": "wan0"}, "MASQUERADE"),
+                    ("ip6", "input", {}, "DROP"),
+                ],
+                name,
+            )
+            self.assertTrue(all(str(r["comment"]).startswith("ovn-fabric:") for r in rules))
+
+
+class LegacySaveTest(unittest.TestCase):
+    """iptables-legacy-save, captured 2026-11-26 on Ubuntu 26.04 (the same
+    rules, written with iptables-legacy; nft saw none of them)."""
+
+    def _parsed(self, family: str, name: str) -> list[dict[str, Any]]:
+        text = (_TESTDATA / f"iptables-legacy-save-ubuntu-26.04-{name}.txt").read_text()
+        rules: list[dict[str, Any]] = mod.parse_legacy_save(text, family)
+        return rules
+
+    def test_the_same_vocabulary_as_nft(self) -> None:
+        self.assertEqual(
+            [
+                (r["table"], r["chain"], r["fields"], r["action"], r["target"])
+                for r in self._parsed("ip", "ipv4")
+            ],
+            [
+                ("nat", "POSTROUTING", {"oif": "wan0"}, "MASQUERADE", None),
+                ("filter", "INPUT", {"ctstate": "established,related"}, "ACCEPT", None),
+                (
+                    "filter",
+                    "INPUT",
+                    {"src": "10.0.0.0/8", "dst": "10.1.2.3", "proto": "tcp", "dport": "22"},
+                    "ACCEPT",
+                    None,
+                ),
+                (
+                    "filter",
+                    "INPUT",
+                    {"src": "10.0.0.0/8", "dst": "10.1.2.3", "proto": "tcp", "dport": "8000-8100"},
+                    "ACCEPT",
+                    None,
+                ),
+                ("filter", "INPUT", {"src": "10.0.0.0/8"}, "JUMP", "ovnf-47d9f3083964"),
+                ("filter", "INPUT", {"proto": "icmp"}, "REJECT", None),
+                ("filter", "INPUT", {}, "DROP", None),
+                ("filter", "ovnf-47d9f3083964", {"src": "10.9.0.0/16"}, "RETURN", None),
+                ("filter", "ovnf-47d9f3083964", {"src": "10.8.0.0/16"}, "RETURN", None),
+                ("filter", "ovnf-47d9f3083964", {}, "DROP", None),
+            ],
+        )
+
+    def test_ipv6_and_the_arguments_it_is_deleted_by(self) -> None:
+        rules = self._parsed("ip6", "ipv6")
+        forward = next(r for r in rules if r["chain"] == "FORWARD")
+        self.assertEqual(
+            forward["fields"], {"src": "fd00::/8", "dst": "fd5f::1", "proto": "udp", "dport": "53"}
+        )
+        self.assertEqual(
+            forward["legacyArgs"],
+            [
+                "-s",
+                "fd00::/8",
+                "-d",
+                "fd5f::1/128",
+                "-p",
+                "udp",
+                "-m",
+                "udp",
+                "--dport",
+                "53",
+                "-j",
+                "DROP",
+            ],
+        )
+        self.assertIsNone(forward["nftHandle"])
+
+    def test_negations_and_an_unknown_match(self) -> None:
+        rule_line = (
+            "-A FORWARD ! -s 10.9.0.0/16 ! -s 10.8.0.0/16 ! -o docker0"
+            " -m addrtype --dst-type LOCAL -j DOCKER"
+        )
+        text = f"*filter\n{rule_line}\nCOMMIT\n"
+        (rule,) = mod.parse_legacy_save(text, "ip")
+        self.assertEqual(
+            rule["fields"],
+            {"srcNot": "10.9.0.0/16,10.8.0.0/16", "oifNot": "docker0", "xt": "addrtype"},
+        )
+        self.assertEqual((rule["action"], rule["target"]), ("JUMP", "DOCKER"))
+
+    def test_no_legacy_tables_means_no_legacy_save(self) -> None:
+        done = types.SimpleNamespace(stdout="")
+        with (
+            mock.patch.object(mod.shutil, "which", return_value="/usr/sbin/iptables-legacy-save"),
+            mock.patch.object(mod, "run_in_netns", return_value=done) as run,
+        ):
+            self.assertEqual(mod.list_legacy_rules("ns"), [])
+        script = run.call_args_list[0].args[0][-1]
+        self.assertEqual(
+            script,
+            '[ -n "$(cat /proc/net/ip_tables_names 2>/dev/null)" ]'
+            " && exec iptables-legacy-save || true",
+        )

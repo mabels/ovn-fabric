@@ -206,6 +206,27 @@ export type DockerDependencyEntry =
   | DepDockerMirror
   | DepDockerDaemon;
 
+/** How ovn-fabric writes its firewall rules on the host (ADR 0015).
+ * Pick the style another firewall user there already uses — kube-proxy,
+ * docker's iptables backend, a hand-kept iptables-legacy set — so the
+ * rules are not split across backends. Only iptables-nft is built yet;
+ * the runtime refuses the others. */
+export type FirewallStyle = "iptables-legacy" | "iptables-nft" | "nft";
+
+export interface DepFirewallStyle {
+  readonly kind: "dep.firewall.style";
+  readonly style: FirewallStyle;
+}
+
+/** What the firewall dependency accepts: everything any name does, plus
+ * its style. */
+export type FirewallDependencyEntry = DependencyEntry | DepFirewallStyle;
+
+/** Every entry any abstract name may carry. */
+export type AnyDependencyEntry =
+  | DockerDependencyEntry
+  | FirewallDependencyEntry;
+
 /** The abstract names the runtime translates (fabric/hostos.py's
  * DISTRO_DEPS and PLATFORM_DEPS). */
 export type KnownDependency =
@@ -213,9 +234,8 @@ export type KnownDependency =
   | "dhclient"
   | "dhcpcd"
   | "docker"
+  | "firewall"
   | "ip"
-  | "iptables"
-  | "nftables"
   | "ovn"
   | "ovn-central"
   | "ovs"
@@ -225,20 +245,21 @@ export type KnownDependency =
   | "traceroute"
   | "wireguard";
 
-/** Per abstract name, what its entries may be: docker adds its own kinds,
- * every other known name takes DependencyEntry only — a
+/** Per abstract name, what its entries may be: docker and firewall add
+ * their own kinds, every other known name takes DependencyEntry only — a
  * `dep.docker.mirror` under `ovn` does not type-check. */
 type EntriesOf<N extends KnownDependency> = N extends "docker"
   ? DockerDependencyEntry
+  : N extends "firewall" ? FirewallDependencyEntry
   : DependencyEntry;
 
 /** Concrete replacements for (and additions to) the distro translation,
  * by abstract dependency name. A name outside KnownDependency is typed
  * loosely (TypeScript cannot exclude the known keys from an index
- * signature); the runtime rejects docker kinds anywhere but `docker`. */
+ * signature); the runtime rejects a scoped kind under any other name. */
 export type DependencyOverrides =
   & { readonly [N in KnownDependency]?: readonly EntriesOf<N>[] }
-  & { readonly [name: string]: readonly DockerDependencyEntry[] | undefined };
+  & { readonly [name: string]: readonly AnyDependencyEntry[] | undefined };
 
 export interface Host {
   readonly name: string;

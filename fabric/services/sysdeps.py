@@ -332,7 +332,9 @@ class _Resolver:
         if time.time() - self._last_update > UPDATE_EVERY:
             await self._update(report)
         ok, out = await self._retry(
-            f"{self._packages.name} install", lambda: self._packages.install(deps, report=report)
+            f"{self._packages.name} install",
+            lambda: self._packages.install(deps, report=report),
+            report,
         )
         outputs = {dep: (ok, out) for dep in deps}
         if not ok and len(deps) > 1:
@@ -343,6 +345,7 @@ class _Resolver:
                 outputs[dep] = await self._retry(
                     f"{self._packages.name} install {dep}",
                     lambda dep=dep: self._packages.install([dep], report=report),  # type: ignore[misc]
+                    report,
                 )
         # The check after the install is reported to the waiting requests
         # too; their statuses only go out after it (below).
@@ -386,7 +389,9 @@ class _Resolver:
 
     async def _update(self, report: Report) -> tuple[bool, str]:
         ok, out = await self._retry(
-            f"{self._packages.name} refresh", lambda: self._packages.refresh(report=report)
+            f"{self._packages.name} refresh",
+            lambda: self._packages.refresh(report=report),
+            report,
         )
         if ok:
             self._last_update = time.time()
@@ -397,8 +402,14 @@ class _Resolver:
         return ok, out
 
     async def _retry(
-        self, label: str, run: Callable[[], Awaitable[tuple[bool, str]]]
+        self,
+        label: str,
+        run: Callable[[], Awaitable[tuple[bool, str]]],
+        report: Report = command.nowhere,
     ) -> tuple[bool, str]:
+        """Run until it succeeds, with backoff. Each failure is reported with
+        its output's tail (the command's own lines are debug), so a waiting
+        request sees why a command runs again."""
         delay = 5.0
         for attempt in range(1, RETRIES + 1):
             ok, out = await run()
@@ -406,14 +417,21 @@ class _Resolver:
                 return ok, out
             if self._packages.permanent(out):  # retrying cannot help
                 log.warning("%s failed: %s", label, _tail(out))
+                report("warn", f"{label} failed: {_tail(out)}")
                 return False, out
             if attempt < RETRIES:
                 log.warning(
                     "%s: attempt %d/%d failed; retrying in %gs", label, attempt, RETRIES, delay
                 )
+                report(
+                    "warn",
+                    f"{label}: attempt {attempt}/{RETRIES} failed, retrying in {delay:g}s: "
+                    f"{_tail(out)}",
+                )
                 await self._sleep(delay)
                 delay = min(delay * 2, 300.0)
         log.error("%s: gave up after %d attempts: %s", label, RETRIES, _tail(out))
+        report("warn", f"{label}: gave up after {RETRIES} attempts: {_tail(out)}")
         return False, out
 
     def _finish(self, dep: str, status: g.DepStatus) -> None:

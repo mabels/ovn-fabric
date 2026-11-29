@@ -48,7 +48,7 @@ IR_SAMPLE: list[dict[str, Any]] = [
                 "ovn",
                 "ovs",
                 "ip",
-                "iptables",
+                "firewall",
                 "wireguard",
                 "docker",
             ],

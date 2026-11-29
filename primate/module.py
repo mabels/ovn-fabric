@@ -161,8 +161,17 @@ def render(templates: dict[str, Any], source: str) -> str:
     volatile: dict[str, list[str]] = {}
     for name in sorted(templates):
         template = templates[name]
+        if "verified" in template:
+            where = "predicted (fabric/rawir_predicted.py)"
+            out += ["", f"# {template['class']}: {where}, {template['verified']}", ""]
+            continue
         if "error" in template:
-            out += ["", f"# {template['class']}: not learned — {template['error']}", ""]
+            # A command's error spans lines: each one a comment, or the
+            # library is no Python any more.
+            error = str(template["error"]).splitlines() or [""]
+            out += ["", f"# {template['class']}: not learned — {error[0]}"]
+            out += [f"#   {line}" for line in error[1:]]
+            out.append("")
             continue
         params = ", ".join(f"{param}: {kind}" for param, kind in template["params"].items())
         out += ["", f"def {name}(*, {params}) -> Footprint:"]

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from fabric.addresses import Addresses
+from fabric.lifecycle import CommandPrimitive
 from fabric.primitives.host import NetnsPrimitive
-from fabric.primitives.net import FirewallRule
 from protocol import generated as pt
 
 from .emitter import Emitter
+from .firewall import FirewallWriter
 
 
 # One flag-taking function per object, create/delete branches adjacent
@@ -84,7 +85,7 @@ def _emit_rule(
     emit: Emitter,
     netns_primitive: NetnsPrimitive | None,
     netns_var: str | None,
-    rule: FirewallRule,
+    rule: CommandPrimitive,
 ) -> None:
     if netns_primitive is not None:
         emit.ovn(rule, parent=netns_var)
@@ -102,6 +103,7 @@ def _emit_security_group_rules(
     dev: str,
     emit: Emitter,
     addrs: Addresses,
+    firewall: FirewallWriter,
     netns_primitive: NetnsPrimitive | None = None,
     netns_var: str | None = None,
 ) -> None:
@@ -119,12 +121,18 @@ def _emit_security_group_rules(
     )
     for family, direction in stateful:
         _emit_rule(
-            group_unit, netns_primitive, netns_var, rules.add_stateful_accept(family, direction)
+            group_unit,
+            netns_primitive,
+            netns_var,
+            firewall.stateful_accept(rules, family, direction),
         )
     for rule in group.data.rules:
         if rule.kind == "masq":
             _emit_rule(
-                group_unit, netns_primitive, netns_var, rules.add_masq(_FAMILY[rule.family], dev)
+                group_unit,
+                netns_primitive,
+                netns_var,
+                firewall.masq(rules, _FAMILY[rule.family], dev),
             )
             continue
         if rule.kind != "filter":
@@ -136,7 +144,8 @@ def _emit_security_group_rules(
             group_unit,
             netns_primitive,
             netns_var,
-            rules.add_filter(
+            firewall.filter(
+                rules,
                 _FAMILY[rule.family],
                 rule.direction.value,
                 rule.action.value,
@@ -156,7 +165,7 @@ def _emit_security_group_rules(
                     group_unit,
                     netns_primitive,
                     netns_var,
-                    rules.add_default(direction, action.value),
+                    firewall.default(rules, direction, action.value),
                 )
 
 

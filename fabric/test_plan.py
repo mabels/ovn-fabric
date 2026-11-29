@@ -225,6 +225,60 @@ class PlanTest(unittest.TestCase):
         self.assertIn("mode 600", lines[at(f"write_file {state}/authkey")])
         self.assertLess(at(f"write_file {state}/authkey"), at("docker run"))
 
+    def test_the_nft_style_writes_the_same_masq_into_our_table(self) -> None:
+        app = pt.DockerApp(
+            kind="docker",
+            image="img",
+            name="c",
+            cmd=["/up"],
+            securityGroups=[pt.SecurityGroupRef(render=pt.Render.kernel, name="sg")],
+            tunnel=pt.Tunnel(iface="zt0", routes=["192.168.0.0/16"]),
+        )
+        group = pt.SecurityGroupNode(
+            id="securitygroup:sg",
+            kind="security.group",
+            key=pt.SecurityGroupKey(name="sg"),
+            data=pt.SecurityGroupData(
+                rules=[pt.SecurityGroupRule2(family=pt.Family.ipv4, kind="masq")]
+            ),
+        )
+        nodes = [
+            group,
+            *[
+                (
+                    dataclasses.replace(n, data=dataclasses.replace(n.data, apps=[app]))
+                    if n.kind == "kernel.router" and n.key.side == pt.Side.right
+                    else n
+                )
+                for n in NODES
+            ],
+        ]
+        units = plan_units(nodes, "chassis-1", firewall=pt.FirewallStyle.nft)
+        unit = next(u for u in units if u.name == "kernel router: kernel-0")
+        lines = [
+            line
+            for step in unit.steps
+            for line in to_operation(step, "chassis-1").describe(LifecycleAction.CREATE)
+        ]
+        joined = "\n".join(lines)
+        self.assertNotIn("MASQUERADE", joined)
+        masq = next(i for i, line in enumerate(lines) if "masquerade" in line)
+        self.assertIn("ip netns exec c nft add rule ip ovn_fabric postrouting", lines[masq])
+        self.assertIn("""oifname '"zt0"' masquerade comment '"ovn-fabric:""", lines[masq])
+        self.assertLess(masq, next(i for i, line in enumerate(lines) if "docker exec" in line))
+        legacy = plan_units(nodes, "chassis-1", firewall=pt.FirewallStyle.iptables_legacy)
+        unit = next(u for u in legacy if u.name == "kernel router: kernel-0")
+        described = "\n".join(
+            line
+            for step in unit.steps
+            for line in to_operation(step, "chassis-1").describe(LifecycleAction.CREATE)
+        )
+        self.assertIn("iptables-legacy -t nat -A POSTROUTING -o zt0 -j MASQUERADE", described)
+
+    def test_every_style_has_a_writer(self) -> None:
+        for style in pt.FirewallStyle:
+            plan_units(NODES, "chassis-1", firewall=style)  # no PlanError
+
 
 def _plan(declare: Callable[[Emitter], None]) -> list[g.Unit]:
     emit = PlanEmitter("test")

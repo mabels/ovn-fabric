@@ -26,7 +26,8 @@ from typing import Any
 from ladops.linux_net import key_hash
 from raw_reconciler.natural_key import all_keys
 
-from .rawir_learned import NotLearned, rawir
+from .desired import rawir
+from .rawir_learned import NotLearned
 
 Graph = Mapping[str, Mapping[str, Any]]
 

@@ -29,7 +29,17 @@ from typing import Any
 from raw_reconciler.owners import on_links
 
 from .lifecycle import RuntimeRef
-from .rawir_learned import VOLATILE, NotLearned, rawir
+from .rawir_learned import VOLATILE, NotLearned
+from .rawir_learned import rawir as learned
+from .rawir_predicted import PREDICTED
+
+
+def rawir(operation: Any) -> dict[str, Any]:
+    """What `operation` does to RawIR: the security-group rules' predicted
+    footprint (fabric/rawir_predicted.py, verified by primate), every other
+    primitive's learned one (ADR 0008)."""
+    predicted = PREDICTED.get(type(operation).__name__)
+    return predicted(operation) if predicted is not None else learned(operation)
 
 
 @dataclasses.dataclass
@@ -134,6 +144,7 @@ def compare(desired: dict[str, dict[str, Any]], observed: dict[str, dict[str, An
     system fills in differently every time (VOLATILE) are not compared."""
     volatile = {field for fields in VOLATILE.values() for field in fields}
     volatile |= {f"iptables.rule.{field}" for field in ("handle", "nftHandle")}  # its place
+    volatile.add("iptables.rule.legacyArgs")  # how iptables-legacy deletes it
     # A route's table is in its id already (the system says "1000", a footprint 1000).
     volatile.add("route.table")
     out = Comparison()

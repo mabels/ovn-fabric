@@ -255,6 +255,15 @@ export const IptablesRuleFields = type({
   "proto?": "string",
   "sport?": "string",
   "dport?": "string",
+  /** A negated match (`! -s`, `ip saddr !=`): what it excludes. */
+  "srcNot?": "string",
+  "dstNot?": "string",
+  "iifNot?": "string",
+  "oifNot?": "string",
+  /** Connection-tracking states (`ct state`), sorted, comma-separated. */
+  "ctstate?": "string",
+  /** An xtables match nft's JSON shows only the name of (`conntrack`). */
+  "xt?": "string",
 });
 const iptablesRuleFields = {
   action: IptablesAction,
@@ -274,6 +283,9 @@ const iptablesFields = {
   "handle?": "string",
   /** nft's handle of the rule: how it is deleted exactly. */
   "nftHandle?": "number.integer",
+  /** An iptables-legacy rule's arguments as saved: nft cannot see it, it
+   * is deleted by them (ADR 0015). */
+  "legacyArgs?": "string[]",
 } as const;
 export const IptablesRuleData = type(iptablesFields);
 export const IptablesRuleCollection = nodeType(

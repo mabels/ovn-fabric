@@ -90,6 +90,13 @@ class CleanupTest(unittest.TestCase):
             _delete_argv(RULE),
             [*netns, "nft", "delete", "rule", "ip", "nat", "POSTROUTING", "handle", "7"],
         )
+        legacy = {**RULE, "family": "ipv6", "nftHandle": None}
+        legacy["legacyArgs"] = ["-o", "eth0", "-j", "MASQUERADE"]  # nft cannot see it
+        self.assertEqual(
+            _delete_argv(legacy),
+            [*netns, "ip6tables-legacy", "-t", "nat", "-D", "POSTROUTING", "-o", "eth0"]
+            + ["-j", "MASQUERADE"],
+        )
         self.assertEqual(_delete_argv(LINK), [*netns, "ip", "link", "delete", "eth0"])
         self.assertEqual(_delete_argv(NETNS), ["ip", "netns", "delete", "ns"])
         snat = {

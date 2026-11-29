@@ -55,11 +55,22 @@ from fabric.primitives.docker import DockerPrimitive, DockerPull
 from fabric.primitives.host import HostPrimitive, LinkPrimitive, NetnsPrimitive, VlanPrimitive
 from fabric.primitives.net import (
     AddrPrimitive,
+    DefaultRule,
+    FilterRule,
     IpRulePrimitive,
+    LegacyDefaultRule,
+    LegacyFilterRule,
+    LegacyMasqRule,
+    LegacyStatefulAccept,
     LinkMovePrimitive,
     MasqRule,
     NetnsLinkPrimitive,
+    NftDefaultRule,
+    NftFilterRule,
+    NftMasqRule,
+    NftStatefulAccept,
     RoutePrimitive,
+    StatefulAccept,
     SysctlPrimitive,
 )
 from fabric.primitives.ovn import (
@@ -240,6 +251,53 @@ def build(sample: Sample, host: str, values: Mapping[str, Any]) -> tuple[list[An
     mapped = {field: value for field, (_node_field, value) in sample.maps.items()}
     primitive = sample.primitive(**fields, **sample.fixed, **sample.free, **mapped)
     return sample.setup(HostPrimitive(host), values), primitive
+
+
+# The filter rules' shapes that read back differently: ports (one, a
+# range) with addresses (a network, a whole-length address), a protocol on
+# its own, excluded sources (iptables: a chain of the rule's own), IPv6.
+_FILTER_RULES: dict[str, dict[str, Any]] = {
+    "ports": {
+        "family": "ipv4",
+        "direction": "input",
+        "action": "allow",
+        "sources": ("10.243.0.0/16",),
+        "exclude_sources": (),
+        "destinations": ("10.244.1.2/32",),
+        "protocol": "tcp",
+        "ports": ((22, 22), (8000, 8100)),
+    },
+    "protocol": {
+        "family": "ipv4",
+        "direction": "output",
+        "action": "reject",
+        "sources": (),
+        "exclude_sources": (),
+        "destinations": (),
+        "protocol": "icmp",
+        "ports": (),
+    },
+    "excluded": {
+        "family": "ipv4",
+        "direction": "forward",
+        "action": "deny",
+        "sources": ("10.243.0.0/16",),
+        "exclude_sources": ("10.243.9.0/24", "10.243.8.0/24"),
+        "destinations": (),
+        "protocol": None,
+        "ports": (),
+    },
+    "ipv6": {
+        "family": "ipv6",
+        "direction": "input",
+        "action": "deny",
+        "sources": ("fd5e::/16",),
+        "exclude_sources": (),
+        "destinations": ("fd5f::1",),
+        "protocol": "udp",
+        "ports": ((53, 53),),
+    },
+}
 
 
 def _netns(host: HostPrimitive, m: Mapping[str, Any]) -> list[Any]:
@@ -456,6 +514,38 @@ SAMPLES = [
     *(
         Sample(MasqRule, fixed={"family": family}, setup=_netns, variant=family)
         for family in ("ipv4", "ipv6")
+    ),
+    # The same masq in the nft style (ADR 0015): our own table per family.
+    *(
+        Sample(NftMasqRule, fixed={"family": family}, setup=_netns, variant=family)
+        for family in ("ipv4", "ipv6")
+    ),
+    # iptables-legacy's masq is predicted (nft cannot see it, there is
+    # nothing of nft's to learn it from).
+    *(
+        Sample(LegacyMasqRule, fixed={"family": family}, setup=_netns, variant=family)
+        for family in ("ipv4", "ipv6")
+    ),
+    # The other security-group rules are predicted (fabric/rawir_predicted.py):
+    # these samples verify the prediction, in both styles, for each shape
+    # that reads back differently.
+    *(
+        Sample(cls, fixed=dict(rule), setup=_netns, variant=variant)
+        for cls in (FilterRule, LegacyFilterRule, NftFilterRule)
+        for variant, rule in _FILTER_RULES.items()
+    ),
+    *(
+        Sample(cls, fixed={"direction": direction, "action": action}, setup=_netns, variant=variant)
+        for cls in (DefaultRule, LegacyDefaultRule, NftDefaultRule)
+        for variant, direction, action in (
+            ("input_deny", "input", "deny"),
+            ("forward_reject", "forward", "reject"),
+        )
+    ),
+    *(
+        Sample(cls, fixed={"family": family, "direction": direction}, setup=_netns, variant=family)
+        for cls in (StatefulAccept, LegacyStatefulAccept, NftStatefulAccept)
+        for family, direction in (("ipv4", "input"), ("ipv6", "forward"))
     ),
     Sample(SysctlPrimitive, fixed={"key": "net.ipv4.ip_forward", "value": "1"}, setup=_netns),
     # A container that stays up; what it runs and with which settings is no

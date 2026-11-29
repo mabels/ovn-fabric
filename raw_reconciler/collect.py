@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ladops.docker import NATURAL_KEY_LABEL, list_containers
-from ladops.iptables import list_rules
+from ladops.iptables import list_legacy_rules, list_rules
 from ladops.linux_net import (
     list_addrs,
     list_links_detail,
@@ -194,7 +194,9 @@ def _iptables_nodes(
         if pid is not None:
             continue
         seen: dict[str, int] = {}
-        for rule in list_rules(netns):
+        # nft's rules (iptables-nft's too), and the iptables-legacy ones nft
+        # cannot see (ADR 0015).
+        for rule in [*list_rules(netns), *list_legacy_rules(netns)]:
             if rule["action"] not in _OUR_ACTIONS:
                 continue
             family = "ipv4" if rule["family"] == "ip" else "ipv6"
@@ -223,6 +225,8 @@ def _iptables_nodes(
                             "action": rule["action"],
                             "target": rule.get("target"),
                         },
+                        "comment": rule.get("comment"),
+                        "legacyArgs": rule.get("legacyArgs"),
                         "handle": rule["order"],
                         "nftHandle": rule.get("nftHandle"),
                     },

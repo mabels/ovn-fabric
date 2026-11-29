@@ -279,6 +279,28 @@ class ModuleTest(unittest.TestCase):
             namespace["rawir"](OVSMapping(("no-separator",)))
 
 
+class MismatchTest(unittest.TestCase):
+    def test_a_prediction_is_wrong_in_ids_and_fields_not_in_its_place(self) -> None:
+        predicted = {"a": {"x": 1, "handle": "000"}, "b": {}}
+        observed = {"a": {"x": 2, "handle": "004"}, "c": {}}
+        self.assertEqual(
+            learn.mismatch(predicted, observed, ignore=("handle",)),
+            ["predicted, not there: b", "there, not predicted: c", "a.x: 1 != 2"],
+        )
+
+
+class NotLearnedTest(unittest.TestCase):
+    def test_a_multi_line_error_stays_a_comment(self) -> None:
+        # iptables on Rocky without kernel-modules-extra (2026-11-26).
+        error = (
+            "iptables -t nat -A POSTROUTING -j MASQUERADE: Warning: Extension MASQUERADE"
+            " revision 0 not supported\niptables v1.8.11 (nf_tables):  RULE_APPEND failed"
+        )
+        source = module.render({"masq_rule_ipv4": {"class": "MasqRule", "error": error}}, "a test")
+        compile(source, "generated", "exec")
+        self.assertIn("#   iptables v1.8.11 (nf_tables):  RULE_APPEND failed", source)
+
+
 class KeepTest(unittest.TestCase):
     def test_a_setting_is_cleared_for_the_sample_and_comes_back(self) -> None:
         with (

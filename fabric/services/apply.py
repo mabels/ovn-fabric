@@ -70,7 +70,7 @@ from ..desired import (
     missing_nodes,
     step_state,
 )
-from ..hostos import ConfigEntry, HostOsError, resolve_host_os
+from ..hostos import DEFAULT_FIREWALL_STYLE, ConfigEntry, HostOsError, resolve_host_os
 from ..lifecycle import LifecycleAction, resolve
 from ..plan import PlanError, plan_operations, plan_units
 from ..supervise import POLL, SETTLE, Supervisor, docker_states, watch_docker
@@ -395,7 +395,7 @@ class Apply:
         nodes = hydrate_nodes(plain(ir.collection))  # type: ignore[arg-type]
         try:
             addrs = Addresses.resolve(nodes, remembered=self._remembered())
-            operations = plan_operations(nodes, self.host, addrs)
+            operations = plan_operations(nodes, self.host, addrs, _firewall(nodes, self.host))
         except (AddressError, PlanError) as exc:
             log.warning("supervise: %s: %s", info.hash, exc)
             return {}
@@ -526,7 +526,7 @@ class Apply:
             nodes = hydrate_nodes(plain(ir.collection))  # type: ignore[arg-type]
             try:
                 addrs = Addresses.resolve(nodes, remembered=self._remembered())
-                plan = plan_units(nodes, host, addrs)
+                plan = plan_units(nodes, host, addrs, _firewall(nodes, host))
             except (AddressError, PlanError) as exc:
                 raise ProtocolError("bad-ir", str(exc)) from None
             await call.log(
@@ -581,7 +581,8 @@ class Apply:
         await call.log(
             "info",
             f"target ({source}): {target.os.distro.value} "
-            f"{target.os.version or '-'} {platform} {target.package_manager}",
+            f"{target.os.version or '-'} {platform} {target.package_manager}, "
+            f"firewall {target.firewall_style.value}",
         )
         for name in target.dependencies:
             if name not in names:
@@ -836,7 +837,7 @@ class Apply:
         nodes = hydrate_nodes(plain(ir.collection))  # type: ignore[arg-type]
         try:
             addrs = Addresses.resolve(nodes, remembered=self._remembered())
-            split = split_plan(plan_units(nodes, host, addrs))
+            split = split_plan(plan_units(nodes, host, addrs, _firewall(nodes, host)))
         except (AddressError, PlanError) as exc:
             raise ProtocolError("bad-ir", str(exc)) from None
         await call.log("info", f"background of create {info.hash} on {host}")
@@ -958,8 +959,8 @@ class Apply:
         for net_id, owner, text, how in addrs.allocated():
             await call.log("info" if how == "new" else "debug", f"address {how}: {owner} {text}")
         try:
-            plan = plan_units(nodes, host, addrs)
-            operations = plan_operations(nodes, host, addrs)
+            plan = plan_units(nodes, host, addrs, _firewall(nodes, host))
+            operations = plan_operations(nodes, host, addrs, _firewall(nodes, host))
         except PlanError as exc:
             raise ProtocolError("bad-ir", str(exc)) from None
         host_node = next(n for n in nodes if isinstance(n, pt.InfraHostNode) and n.key.host == host)
@@ -1277,7 +1278,7 @@ class Apply:
         nodes = hydrate_nodes(plain(ir.collection))  # type: ignore[arg-type]
         host_node = next(n for n in nodes if isinstance(n, pt.InfraHostNode) and n.key.host == host)
         try:
-            operations = plan_operations(nodes, host)
+            operations = plan_operations(nodes, host, firewall=_firewall(nodes, host))
             desired = desired_rawir(operations)
         except PlanError as exc:
             raise ProtocolError("bad-ir", str(exc)) from None
@@ -1334,16 +1335,17 @@ class Apply:
         # As run: the addresses placed against the live view (ADR 0011 §3).
         try:
             addrs = Addresses.resolve(nodes, *live_view(nodes, live), remembered=self._remembered())
-        except AddressError as exc:
+            firewall = _firewall(nodes, host)
+        except (AddressError, PlanError) as exc:
             raise ProtocolError("bad-ir", str(exc)) from None
-        operations = plan_operations(nodes, host, addrs)
+        operations = plan_operations(nodes, host, addrs, firewall)
         await self._releases(call, live, [resolve(op, {}) for _unit, op in operations])
         by_unit: dict[str, list[Any]] = collections.defaultdict(list)
         for unit_name, operation in operations:
             by_unit[unit_name].append(operation)
         changed_elsewhere = changed_by_steps([op for _unit, op in operations])
         choices: collections.Counter[str] = collections.Counter()
-        units = plan_units(nodes, host, addrs)
+        units = plan_units(nodes, host, addrs, firewall)
         later = consumed_later([by_unit[unit.name] for unit in units], live)
         held = Failed()
         for unit, consumed in zip(units, later, strict=True):
@@ -1499,6 +1501,22 @@ def service(
     client: Callable[[], Awaitable[Peer]], host: str | None = None, state_root: str | None = None
 ) -> Service:
     return Apply(client, host, state_root).service()
+
+
+def _firewall(nodes: list[pt.Model], host: str) -> pt.FirewallStyle:
+    """The style the host's rules are written in (ADR 0015): the IR's
+    `dep.firewall.style`, else its distro's — as the dependencies resolve
+    it, so the rules match what was installed."""
+    host_node = next(
+        (n for n in nodes if isinstance(n, pt.InfraHostNode) and n.key.host == host), None
+    )
+    if host_node is None:
+        return DEFAULT_FIREWALL_STYLE  # planning says the host is missing
+    try:
+        target = resolve_host_os(host_node.data.os, host_node.data.dependencyOverrides)
+    except HostOsError as exc:
+        raise PlanError(f"firewall style: {exc}") from None
+    return target.firewall_style
 
 
 def _dep_spec(

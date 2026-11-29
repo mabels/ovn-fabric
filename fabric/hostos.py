@@ -50,8 +50,6 @@ DISTRO_DEPS: dict[pt.Distro, dict[str, tuple[str, ...]]] = {
         "dhcpcd": ("dhcpcd",),
         "docker": ("docker.io",),
         "ip": ("iproute2",),
-        "iptables": ("iptables", "nftables"),
-        "nftables": ("nftables",),
         "ovn": ("ovn-host",),
         "ovn-central": ("ovn-central",),
         "ovs": ("openvswitch-switch",),
@@ -66,8 +64,6 @@ DISTRO_DEPS: dict[pt.Distro, dict[str, tuple[str, ...]]] = {
         "dhcpcd": ("dhcpcd",),
         "docker": ("docker.io",),
         "ip": ("iproute2",),
-        "iptables": ("iptables", "nftables"),
-        "nftables": ("nftables",),
         "ovn": ("ovn-host",),
         "ovn-central": ("ovn-central",),
         "ovs": ("openvswitch-switch",),
@@ -82,8 +78,6 @@ DISTRO_DEPS: dict[pt.Distro, dict[str, tuple[str, ...]]] = {
         "dhcpcd": ("dhcpcd",),
         "docker": ("moby-engine",),
         "ip": ("iproute",),
-        "iptables": ("iptables-nft", "nftables"),
-        "nftables": ("nftables",),
         "ovn": ("ovn-host",),
         "ovn-central": ("ovn-central",),
         "ovs": ("openvswitch",),
@@ -98,8 +92,6 @@ DISTRO_DEPS: dict[pt.Distro, dict[str, tuple[str, ...]]] = {
         "dhcpcd": ("dhcpcd",),
         "docker": ("docker-ce",),
         "ip": ("iproute",),
-        "iptables": ("iptables-nft", "nftables"),
-        "nftables": ("nftables",),
         "ovn": ("ovn25.09-host",),
         "ovn-central": ("ovn25.09-central",),
         "ovs": ("openvswitch3.5",),
@@ -110,7 +102,55 @@ DISTRO_DEPS: dict[pt.Distro, dict[str, tuple[str, ...]]] = {
     },
 }
 
-ABSTRACT_DEPS = tuple(sorted({name for deps in DISTRO_DEPS.values() for name in deps}))
+# How ovn-fabric writes its firewall rules (ADR 0015): the `firewall`
+# dependency's `dep.firewall.style` entry — the IR's, else the distro's
+# (DISTRO_FIREWALL_STYLE), else iptables-nft.
+# Its packages depend on the style; a style missing for a distro is not
+# available there (Rocky 10 has no iptables-legacy in BaseOS). Every style
+# brings `nft`: the live RawIR collector reads the rules with it, which
+# makes the firewall a core dependency of every host (fabric/deps.py).
+#
+# Rocky 10 ships the xtables modules (nft_compat, xt_MASQUERADE,
+# xt_addrtype, …) in kernel-modules-extra, which its cloud images do not
+# install — iptables-nft needs them, nft does not. The newest one comes
+# with its own kernel: until a reboot into it the running kernel still
+# lacks them.
+FIREWALL = "firewall"
+DEFAULT_FIREWALL_STYLE = pt.FirewallStyle.iptables_nft
+# The styles the rule writers implement so far; the others are refused.
+BUILT_FIREWALL_STYLES = frozenset(pt.FirewallStyle)
+# Each distro's style, injected as a distro entry of `firewall` behind the
+# IR's (ADR 0015 §4). Rocky writes nft: its kernel needs no xtables layer
+# (kernel-modules-extra) for that.
+DISTRO_FIREWALL_STYLE: dict[pt.Distro, pt.FirewallStyle] = {
+    pt.Distro.ubuntu: pt.FirewallStyle.iptables_nft,
+    pt.Distro.debian: pt.FirewallStyle.iptables_nft,
+    pt.Distro.fedora: pt.FirewallStyle.iptables_nft,
+    pt.Distro.rocky: pt.FirewallStyle.nft,
+}
+FIREWALL_DEPS: dict[pt.Distro, dict[pt.FirewallStyle, tuple[str, ...]]] = {
+    pt.Distro.ubuntu: {
+        pt.FirewallStyle.iptables_legacy: ("iptables", "nftables"),
+        pt.FirewallStyle.iptables_nft: ("iptables", "nftables"),
+        pt.FirewallStyle.nft: ("nftables",),
+    },
+    pt.Distro.debian: {
+        pt.FirewallStyle.iptables_legacy: ("iptables", "nftables"),
+        pt.FirewallStyle.iptables_nft: ("iptables", "nftables"),
+        pt.FirewallStyle.nft: ("nftables",),
+    },
+    pt.Distro.fedora: {
+        pt.FirewallStyle.iptables_legacy: ("iptables-legacy", "nftables"),
+        pt.FirewallStyle.iptables_nft: ("iptables-nft", "nftables"),
+        pt.FirewallStyle.nft: ("nftables",),
+    },
+    pt.Distro.rocky: {
+        pt.FirewallStyle.iptables_nft: ("iptables-nft", "nftables", "kernel-modules-extra"),
+        pt.FirewallStyle.nft: ("nftables",),  # native NAT is in kernel-modules-core
+    },
+}
+
+ABSTRACT_DEPS = tuple(sorted({name for deps in DISTRO_DEPS.values() for name in deps} | {FIREWALL}))
 
 _NFV_REPO = pt.DepRepo(
     kind="dep.repo",
@@ -152,13 +192,14 @@ DISTRO_CONFIG: dict[pt.Distro, dict[str, tuple[pt.DependencyEntry, ...]]] = {
 # The entry kinds by what they are: packages the manager installs, the
 # host-global repositories, and the config the dependency's pre phase makes
 # true (fabric/services/abstract_deps.py). Docker's own kinds are allowed
-# under `docker` only.
+# under `docker` only, the firewall style under `firewall` only.
 PACKAGE_KINDS = frozenset({"dep.pkg", "dep.pkgFile"})
 REPO_KINDS = frozenset({"dep.repo"})
 CONFIG_KINDS = frozenset({"dep.sysctl", "dep.docker.daemon", "dep.docker.mirror"})
 SCOPED_KINDS: dict[str, str] = {
     "dep.docker.daemon": "docker",
     "dep.docker.mirror": "docker",
+    "dep.firewall.style": FIREWALL,
 }
 
 ConfigEntry = pt.DepSysctl | pt.DepDockerDaemon | pt.DepDockerMirror
@@ -196,6 +237,9 @@ class HostTarget:
     os: pt.HostOs
     package_manager: str
     dependencies: Mapping[str, tuple[pt.DependencyEntry, ...]]
+    # The distro's packages per abstract name, the firewall's for its style.
+    distro_deps: Mapping[str, tuple[str, ...]]
+    firewall_style: pt.FirewallStyle = DEFAULT_FIREWALL_STYLE
 
     def system_deps(self, name: str) -> list[str] | None:
         """The concrete packages for an abstract dependency, or None when
@@ -210,7 +254,7 @@ class HostTarget:
             ]
             if packages:
                 return packages
-        base = DISTRO_DEPS.get(self.os.distro, {}).get(name)
+        base = self.distro_deps.get(name)
         return None if base is None else list(base)
 
     def repositories(self) -> tuple[pt.DepRepo, ...]:
@@ -253,11 +297,41 @@ def resolve_host_os(
         raise HostOsError(f"unsupported distro {resolved.distro!r}")
     _check_scopes(overrides or {})
     defaults = _distro_entries(resolved.distro, platform, abstract_names)
+    dependencies = _merge(defaults, overrides or {})
+    style = _firewall_style(dependencies)
     return HostTarget(
         os=resolved,
         package_manager=manager,
-        dependencies=_merge(defaults, overrides or {}),
+        dependencies=dependencies,
+        distro_deps=_distro_deps(resolved.distro, style),
+        firewall_style=style,
     )
+
+
+def _firewall_style(
+    dependencies: Mapping[str, Sequence[pt.DependencyEntry]],
+) -> pt.FirewallStyle:
+    """The firewall's style: its `dep.firewall.style` entry — the IR's,
+    else the distro's (dedupe keeps the first) — else the default. A style the rule writers do not
+    implement yet is refused here, before anything is installed."""
+    style = DEFAULT_FIREWALL_STYLE
+    for entry in dependencies.get(FIREWALL, ()):
+        if entry.kind == "dep.firewall.style":
+            assert isinstance(entry, pt.DepFirewallStyle)  # its kind says so
+            style = entry.style
+            break
+    if style not in BUILT_FIREWALL_STYLES:
+        raise HostOsError(f"firewall style {style.value!r} is not built yet (ADR 0015)")
+    return style
+
+
+def _distro_deps(distro: pt.Distro, style: pt.FirewallStyle) -> dict[str, tuple[str, ...]]:
+    """The distro's packages per abstract name, with the firewall's for the
+    style."""
+    firewall = FIREWALL_DEPS.get(distro, {}).get(style)
+    if firewall is None:
+        raise HostOsError(f"firewall style {style.value!r} is not available on {distro.value}")
+    return {**DISTRO_DEPS.get(distro, {}), FIREWALL: firewall}
 
 
 def _distro_entries(
@@ -273,6 +347,11 @@ def _distro_entries(
         config = DISTRO_CONFIG.get(distro, {}).get(name)
         if repos or config:
             entries[name] = (*entries.get(name, ()), *(repos or ()), *(config or ()))
+    style = pt.DepFirewallStyle(
+        kind="dep.firewall.style",
+        style=DISTRO_FIREWALL_STYLE.get(distro, DEFAULT_FIREWALL_STYLE),
+    )
+    entries[FIREWALL] = (*entries.get(FIREWALL, ()), style)
     return entries
 
 
@@ -305,7 +384,7 @@ def fallback_system_deps(name: str) -> dict[str, list[str]]:
     dnf is Fedora. IR apply supplies explicit packages instead."""
     deps: dict[str, list[str]] = {}
     for manager, distro in (("apt", pt.Distro.ubuntu), ("dnf", pt.Distro.fedora)):
-        packages = DISTRO_DEPS[distro].get(name)
+        packages = _distro_deps(distro, DEFAULT_FIREWALL_STYLE).get(name)
         if packages is not None:
             deps[manager] = list(packages)
     return deps
@@ -372,6 +451,7 @@ _KEYS: dict[str, Callable[[pt.DependencyEntry], str]] = {
     "dep.sysctl": _attr("key"),
     "dep.docker.daemon": lambda entry: next(iter(getattr(entry, "settings"))),
     "dep.docker.mirror": lambda entry: f"{getattr(entry, 'registry')} {getattr(entry, 'mirror')}",
+    "dep.firewall.style": lambda entry: "style",  # one per host
 }
 
 

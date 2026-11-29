@@ -220,6 +220,26 @@ class ResolveTest(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_each_failed_attempt_is_reported_with_its_output(self) -> None:
+        async def run() -> None:
+            apt = FakeApt()
+            apt.transient = 1
+            sleep = FakeSleep()
+            async with _client(SystemDeps([apt], stamp=_stamp(0), sleep=sleep)) as client:
+                with self.assertLogs("fabric.sysdeps", "WARNING"):
+                    request = await client.request(_req("jq"))
+                    events = [event async for event in request]
+            warnings = [
+                m.body.message
+                for m in events
+                if isinstance(m.body, rg.LogMsg) and m.body.level is rg.LogLevel.warn
+            ]
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("attempt 1/6 failed, retrying in 5s", warnings[0])
+            self.assertIn("Could not get lock", warnings[0])
+
+        asyncio.run(run())
+
     def test_an_unknown_package_is_not_retried(self) -> None:
         async def run() -> None:
             apt = FakeApt(broken=["nope"])

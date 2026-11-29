@@ -6,7 +6,13 @@ from unittest import mock
 
 from protocol import generated as pt
 
-from .hostos import HostOsError, discover_host_os, resolve_host_os
+from .hostos import (
+    DISTRO_FIREWALL_STYLE,
+    FIREWALL_DEPS,
+    HostOsError,
+    discover_host_os,
+    resolve_host_os,
+)
 
 Reader = Callable[[str], str | None]
 
@@ -16,6 +22,10 @@ def _reader(files: dict[str, str]) -> Reader:
         return files.get(path)
 
     return read
+
+
+def _style(style: pt.FirewallStyle) -> pt.DepFirewallStyle:
+    return pt.DepFirewallStyle(kind="dep.firewall.style", style=style)
 
 
 class DiscoverHostOsTest(unittest.TestCase):
@@ -219,6 +229,76 @@ class ResolveHostOsTest(unittest.TestCase):
         target = resolve_host_os(_declared(pt.Distro.rocky, "10.2"), {"ovn": [repo]})
         self.assertEqual(target.system_deps("ovn"), ["ovn25.09-host"])
         self.assertEqual(target.repositories(), (repo,))
+
+    def test_rocky_writes_nft_without_extra_kernel_modules(self) -> None:
+        target = resolve_host_os(_declared(pt.Distro.rocky, "10.2"))
+        self.assertIs(target.firewall_style, pt.FirewallStyle.nft)
+        self.assertEqual(target.system_deps("firewall"), ["nftables"])
+
+    def test_other_distros_get_no_extra_kernel_modules(self) -> None:
+        target = resolve_host_os(_declared(pt.Distro.ubuntu))
+        self.assertEqual(target.system_deps("firewall"), ["iptables", "nftables"])
+
+    def test_the_irs_firewall_style_is_taken(self) -> None:
+        target = resolve_host_os(
+            _declared(pt.Distro.rocky, "10.2"),
+            {"firewall": [_style(pt.FirewallStyle.iptables_nft)]},
+        )
+        self.assertIs(target.firewall_style, pt.FirewallStyle.iptables_nft)
+        self.assertEqual(
+            target.system_deps("firewall"),
+            ["iptables-nft", "nftables", "kernel-modules-extra"],
+        )
+
+    def test_the_distros_style_is_injected_behind_the_irs(self) -> None:
+        nft = pt.FirewallStyle.nft
+        with (
+            mock.patch("fabric.hostos.BUILT_FIREWALL_STYLES", frozenset(pt.FirewallStyle)),
+            mock.patch.dict("fabric.hostos.DISTRO_FIREWALL_STYLE", {pt.Distro.rocky: nft}),
+        ):
+            rocky = resolve_host_os(_declared(pt.Distro.rocky, "10.2"))
+            self.assertIs(rocky.firewall_style, nft)
+            self.assertEqual(rocky.system_deps("firewall"), ["nftables"])
+            self.assertEqual(rocky.dependencies["firewall"], (_style(nft),))
+            ubuntu = resolve_host_os(_declared(pt.Distro.ubuntu))
+            self.assertIs(ubuntu.firewall_style, pt.FirewallStyle.iptables_nft)
+            ours = resolve_host_os(
+                _declared(pt.Distro.rocky, "10.2"),
+                {"firewall": [_style(pt.FirewallStyle.iptables_nft)]},
+            )
+            self.assertIs(ours.firewall_style, pt.FirewallStyle.iptables_nft)
+            self.assertEqual(
+                ours.dependencies["firewall"], (_style(pt.FirewallStyle.iptables_nft),)
+            )
+
+    def test_every_distro_has_a_style_it_can_install(self) -> None:
+        for distro, style in DISTRO_FIREWALL_STYLE.items():
+            self.assertIn(style, FIREWALL_DEPS[distro], distro)
+
+    def test_the_legacy_style_takes_the_legacy_programs(self) -> None:
+        legacy = pt.FirewallStyle.iptables_legacy
+        ubuntu = resolve_host_os(_declared(pt.Distro.ubuntu), {"firewall": [_style(legacy)]})
+        self.assertIs(ubuntu.firewall_style, legacy)
+        self.assertEqual(ubuntu.system_deps("firewall"), ["iptables", "nftables"])
+        fedora = resolve_host_os(_declared(pt.Distro.fedora, "44"), {"firewall": [_style(legacy)]})
+        self.assertEqual(fedora.system_deps("firewall"), ["iptables-legacy", "nftables"])
+
+    def test_a_style_a_distro_lacks_is_refused(self) -> None:
+        legacy = pt.FirewallStyle.iptables_legacy
+        with mock.patch("fabric.hostos.BUILT_FIREWALL_STYLES", frozenset(pt.FirewallStyle)):
+            ubuntu = resolve_host_os(_declared(pt.Distro.ubuntu), {"firewall": [_style(legacy)]})
+            self.assertEqual(ubuntu.system_deps("firewall"), ["iptables", "nftables"])
+            nft = resolve_host_os(
+                _declared(pt.Distro.rocky, "10.2"),
+                {"firewall": [_style(pt.FirewallStyle.nft)]},
+            )
+            self.assertEqual(nft.system_deps("firewall"), ["nftables"])
+            with self.assertRaisesRegex(HostOsError, "'iptables-legacy' is not available on rocky"):
+                resolve_host_os(_declared(pt.Distro.rocky, "10.2"), {"firewall": [_style(legacy)]})
+
+    def test_the_firewall_style_under_another_name_is_refused(self) -> None:
+        with self.assertRaisesRegex(HostOsError, "belongs to 'firewall', not 'docker'"):
+            resolve_host_os(_declared(pt.Distro.ubuntu), {"docker": [_style(pt.FirewallStyle.nft)]})
 
     def test_rocky_docker_gets_its_config(self) -> None:
         target = resolve_host_os(_declared(pt.Distro.rocky, "10.2"), abstract_names=["docker"])

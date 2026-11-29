@@ -16,6 +16,7 @@ from protocol import generated as pt
 
 from .container import _start_owning_container
 from .emitter import _BINDABLE_IFACE_KINDS, Emitter
+from .firewall import FirewallWriter
 from .images import _docker_dockerfile, _emit_app_image
 from .lookups import _dummy_name, _iface_real_name, _kernel_router_sides, _side
 from .security_groups import _emit_security_group_rules, _masq_families, _security_groups_from_refs
@@ -29,6 +30,7 @@ def _apply_side_network(
     netns: str,
     dev: str,
     emit: Emitter,
+    firewall: FirewallWriter,
     netns_primitive: NetnsPrimitive | None = None,
     netns_var: str | None = None,
 ) -> None:
@@ -54,7 +56,9 @@ def _apply_side_network(
             argv = linux_net_ops.add_route_argv(route.dst, dev, via, route.metric)
             emit.sh(netns_ops.netns_exec_argv(argv, netns))
     for group in groups:
-        _emit_security_group_rules(group, netns, dev, emit, addrs, netns_primitive, netns_var)
+        _emit_security_group_rules(
+            group, netns, dev, emit, addrs, firewall, netns_primitive, netns_var
+        )
 
 
 def _wg_conf_lines(app: pt.WireguardApp) -> list[str]:
@@ -86,11 +90,13 @@ def _wg_conf_lines(app: pt.WireguardApp) -> list[str]:
 @dataclasses.dataclass
 class _SideContext:
     """The facts a kernel router SIDE carries into its apps — the target
-    netns and the side's real interface `dev`."""
+    netns and the side's real interface `dev` — and the host's firewall
+    writer (its style, ADR 0015)."""
 
     netns: str
     dev: str
     addrs: Addresses
+    firewall: FirewallWriter
 
 
 def _emit_kernel_app_rules(
@@ -210,7 +216,7 @@ def _emit_kernel_app_rules(
             )
             for family in _masq_families(list(app.securityGroups), nodes):
                 app_unit.ovn(
-                    netns_primitive.add_masq(family, app.ifaceName),
+                    ctx.firewall.masq(netns_primitive, family, app.ifaceName),
                     parent=netns_var,
                 )
         elif app.kind == "zerotier":
@@ -295,6 +301,7 @@ def _emit_kernel_router_owner(
     netns: str,
     nodes: list[pt.Model],
     addrs: Addresses,
+    firewall: FirewallWriter,
     emit: Emitter,
 ) -> None:
     """One kernel router's declaration: its `up` creates it, its `down`
@@ -418,6 +425,7 @@ def _emit_kernel_router_owner(
             netns,
             dev,
             side_unit,
+            firewall,
             kernel_netns,
             netns_var,
         )
@@ -437,6 +445,7 @@ def _emit_kernel_router_owner(
                     netns=netns,
                     dev=dev,
                     addrs=addrs,
+                    firewall=firewall,
                 ),
                 nodes,
             )
@@ -447,7 +456,9 @@ def _emit_kernel_router_owner(
         app = owning[0]
         if app.tunnel is not None:
             for family in _masq_families(list(app.securityGroups or []), nodes):
-                netns_unit.ovn(kernel_netns.add_masq(family, app.tunnel.iface), parent=netns_var)
+                netns_unit.ovn(
+                    firewall.masq(kernel_netns, family, app.tunnel.iface), parent=netns_var
+                )
         netns_unit.ovn(
             docker.exec_detached([*(app.cmd or ["sh"]), owning[2]]),
             decide=Decide.docker_exec,

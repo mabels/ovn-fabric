@@ -28,6 +28,7 @@ def _nodes() -> dict[str, dict[str, Any]]:
         {
             "id": "iptables:a",
             "kind": "iptables.rule",
+            "table": "filter",
             "netnsRef": f"netns:{G}",
             "chain": "DOCKER-FORWARD",
             "rule": {"action": "ACCEPT", "fields": {}},
@@ -35,6 +36,7 @@ def _nodes() -> dict[str, dict[str, Any]]:
         {
             "id": "iptables:b",
             "kind": "iptables.rule",
+            "table": "filter",
             "netnsRef": f"netns:{G}",
             "chain": "FORWARD",
             "rule": {"action": "JUMP", "target": "DOCKER-USER", "fields": {}},
@@ -42,6 +44,7 @@ def _nodes() -> dict[str, dict[str, Any]]:
         {
             "id": "iptables:c",
             "kind": "iptables.rule",
+            "table": "nat",
             "netnsRef": f"netns:{G}",
             "chain": "POSTROUTING",
             "rule": {"action": "MASQUERADE", "fields": {"src": "172.17.0.0/16"}},
@@ -50,6 +53,7 @@ def _nodes() -> dict[str, dict[str, Any]]:
         {
             "id": "iptables:d",
             "kind": "iptables.rule",
+            "table": "filter",
             "netnsRef": f"netns:{G}",
             "chain": "FORWARD",
             "rule": {"action": "ACCEPT", "fields": {"oif": "docker0"}},
@@ -57,6 +61,7 @@ def _nodes() -> dict[str, dict[str, Any]]:
         {
             "id": "iptables:e",
             "kind": "iptables.rule",
+            "table": "filter",
             "netnsRef": f"netns:{G}",
             "chain": "FORWARD",
             "rule": {"action": "ACCEPT", "fields": {"iif": "docker0", "oif": "docker0"}},
@@ -65,6 +70,7 @@ def _nodes() -> dict[str, dict[str, Any]]:
         {
             "id": "iptables:forward-ours",
             "kind": "iptables.rule",
+            "table": "filter",
             "netnsRef": f"netns:{G}",
             "chain": "FORWARD",
             "rule": {"action": "ACCEPT", "fields": {"iif": "ovnkern.1128"}},
@@ -72,9 +78,45 @@ def _nodes() -> dict[str, dict[str, Any]]:
         {
             "id": "iptables:ours",
             "kind": "iptables.rule",
+            "table": "nat",
             "netnsRef": "netns:ns-r",
             "chain": "POSTROUTING",
             "rule": {"action": "MASQUERADE", "fields": {"oif": "wan0"}},
+        },
+        # docker's nftables backend: its own table, its jumps without a verdict
+        {
+            "id": "iptables:docker-nft",
+            "kind": "iptables.rule",
+            "netnsRef": f"netns:{G}",
+            "table": "docker-bridges",
+            "chain": "filter-FORWARD",
+            "rule": {"action": "*", "fields": {}},
+        },
+        # another tool's nft table (firewalld): never ours
+        {
+            "id": "iptables:firewalld",
+            "kind": "iptables.rule",
+            "netnsRef": f"netns:{G}",
+            "table": "firewalld",
+            "chain": "filter_FORWARD",
+            "rule": {"action": "ACCEPT", "fields": {}},
+        },
+        # ours in the nft style, and wg-quick's in a router's netns
+        {
+            "id": "iptables:nft-ours",
+            "kind": "iptables.rule",
+            "netnsRef": "netns:ns-r",
+            "table": "ovn_fabric",
+            "chain": "postrouting",
+            "rule": {"action": "MASQUERADE", "fields": {"oif": "wan0"}},
+        },
+        {
+            "id": "iptables:wg-quick",
+            "kind": "iptables.rule",
+            "netnsRef": "netns:ns-r",
+            "table": "wg-quick-wg0",
+            "chain": "preraw",
+            "rule": {"action": "DROP", "fields": {}},
         },
         # OVS's datapath, OVN's bridge and patch ports, a bridge of ours
         {"id": f"link:{G}|ovs-system", "kind": "link", "ifname": "ovs-system"},
@@ -124,6 +166,7 @@ class OwnersTest(unittest.TestCase):
             "iptables:c",  # the masquerade of its subnet
             "iptables:d",  # docker < 28: an ACCEPT in FORWARD out of its bridge
             "iptables:e",  # … and one on its bridge both ways
+            "iptables:docker-nft",  # its nftables backend's own table
         ):
             self.assertEqual(owner[node_id], "docker", node_id)
         for node_id in (f"link:{G}|ovs-system", f"link:{G}|genev_sys_6081"):
@@ -138,9 +181,12 @@ class OwnersTest(unittest.TestCase):
             "ovs.port:patch-x",
         ):
             self.assertEqual(owner[node_id], "ovn-controller", node_id)
+        self.assertEqual(owner["iptables:firewalld"], "host")
         for node_id in (
             "iptables:ours",
             "iptables:forward-ours",
+            "iptables:nft-ours",
+            "iptables:wg-quick",
             "ovs.external-id:ovn-remote",
             "ovs.bridge:br-home",
         ):

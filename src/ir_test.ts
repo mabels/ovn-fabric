@@ -1423,7 +1423,7 @@ Deno.test("tunnelRouterEndpoint: zerotier state directory is derived from the ro
 });
 
 // hostToIR carries the host's ABSTRACT OS dependencies (ovn/ovs for an
-// OVN-cluster host, ip/iptables for a kernel router, plus the app-level
+// OVN-cluster host, ip/firewall for a kernel router, plus the app-level
 // ones) — the deployer maps each abstract dep to the distro's packages.
 Deno.test("hostToIR: carries abstract OS dependencies", () => {
   const network = defineNetwork("test-net", (net) => {
@@ -1473,7 +1473,7 @@ Deno.test("hostToIR: carries abstract OS dependencies", () => {
     "ovn",
     "ovs",
     "ip",
-    "iptables",
+    "firewall",
     "dhclient",
   ]);
   // os not set -> the runtime discovers the host's OS.
@@ -1610,6 +1610,31 @@ Deno.test("dependencyOverrides: docker's kinds only under docker", () => {
     ovn: [{ kind: "dep.docker.mirror", registry: "docker.io", mirror: "m" }],
   };
   assertEquals(Object.keys(overrides), ["ovn"]);
+});
+
+Deno.test("dependencyOverrides: the firewall style only under firewall", () => {
+  const overrides: DependencyOverrides = {
+    firewall: [{ kind: "dep.firewall.style", style: "iptables-nft" }],
+    // @ts-expect-error the style is the firewall's, not docker's
+    docker: [{ kind: "dep.firewall.style", style: "nft" }],
+  };
+  assertEquals(Object.keys(overrides), ["firewall", "docker"]);
+});
+
+Deno.test("hostToIR: carries the firewall style", () => {
+  const network = defineNetwork("test-net", (net) => {
+    net.localHost({
+      name: "chassis-1",
+      dependencyOverrides: {
+        firewall: [{ kind: "dep.firewall.style", style: "iptables-nft" }],
+      },
+    });
+    return {};
+  });
+  const hostNode = node(pinnedIR(network), "host:chassis-1");
+  assertEquals(hostNode.data["dependencyOverrides"], {
+    firewall: [{ kind: "dep.firewall.style", style: "iptables-nft" }],
+  });
 });
 
 // Flow export (2026-10-10): Host.monitoring.ipfix becomes the host's

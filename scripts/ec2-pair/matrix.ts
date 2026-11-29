@@ -8,7 +8,8 @@
 //        - deploy the fabric to the tested host
 //          (generate-ir | fabric-deploy.sh … ir-apply run --wait-background)
 //        - run the post-deploy connectivity tests from the tester
-//      streaming each command with a [<tester-name>] prefix
+//      streaming each command as [<pair> tester] or [<pair> tested], by the
+//      host it runs on
 //   4. poweroff successful pairs, destroy the rest
 //
 //   deno run -A scripts/ec2-pair/matrix.ts
@@ -772,7 +773,10 @@ const cmd = command({
 
       const deployAndTest = async (c: CheckState): Promise<void> => {
         const info = c.info!;
-        const prefix = `[${info.tester.hostname}]`;
+        // The pair tags what CI does; a stream names the host it comes from —
+        // the deploy's output is the tested host's runtime, not the tester's.
+        const prefix = `[${c.item.pair}]`;
+        const on = (role: "tester" | "tested") => `[${c.item.pair} ${role}]`;
         const log = (s: string) => console.log(`${prefix} ${s}`);
         const irFile = `${irDir}/${c.item.pair}.ir`;
         try {
@@ -807,7 +811,7 @@ const cmd = command({
             "chmod +x /tmp/test-isp.sh /tmp/test-segments.sh; " +
               "/tmp/test-segments.sh --trunk veth-l2 up; " +
               "/tmp/test-isp.sh --use-host --trunk veth-l2 up",
-            prefix,
+            on("tester"),
           );
 
           log("deploying fabric");
@@ -824,7 +828,7 @@ const cmd = command({
             ` | PATH=${shq(wrap.path)} scripts/fabric-deploy.sh root@${info.tested.publicIpv4}` +
             ` --pex ${shq(pex)} ir-apply run --host ${shq(chassisName)} --no-cleanup --wait-background`;
           log(`deploy: ${deployCmd}`);
-          await runStreamed(deployCmd, Deno.env.toObject(), prefix);
+          await runStreamed(deployCmd, Deno.env.toObject(), on("tested"));
 
           log("post-deploy tests");
           let lastErr: unknown;
@@ -834,7 +838,7 @@ const cmd = command({
                 info.tester.publicIpv4,
                 key.priv,
                 "sh -s",
-                prefix,
+                on("tester"),
                 POST_TEST,
               );
               c.testOk = true;

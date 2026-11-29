@@ -18,6 +18,9 @@ import sys
 import typing
 from typing import Any
 
+from fabric.desired import rawir
+from fabric.rawir_predicted import PREDICTED
+
 from . import discover, learn, module, system
 from .samples import SAMPLES, Sample, build, marker_kinds, markers
 
@@ -28,11 +31,12 @@ def _annotation(tp: Any) -> str:
     return tp.__name__ if isinstance(tp, type) else str(tp).replace("typing.", "")
 
 
-def _observe(sample: Sample, run: int, host: str) -> dict[str, Any]:
-    """One run: setup, collect, apply, collect, delete, collect, teardown."""
-    values = markers(sample, run)
+def _apply(
+    sample: Sample, host: str, values: dict[str, Any]
+) -> tuple[Any, learn.Snapshot, learn.Snapshot, learn.Snapshot]:
+    """Setup, collect, apply, collect, delete, collect, teardown: the
+    primitive, and the live RawIR before, with it, and after its delete."""
     setup, primitive = build(sample, host, values)
-    log.info("%s run %d: %s", sample.name, run, values)
     restore = sample.keep() if sample.keep is not None else None
     try:
         system.create(setup)
@@ -49,11 +53,42 @@ def _observe(sample: Sample, run: int, host: str) -> dict[str, Any]:
     finally:
         if restore is not None:
             restore()
+    return primitive, before, after, undone
+
+
+def _observe(sample: Sample, run: int, host: str) -> dict[str, Any]:
+    """One run, in placeholders."""
+    values = markers(sample, run)
+    log.info("%s run %d: %s", sample.name, run, values)
+    _primitive, before, after, undone = _apply(sample, host, values)
     return learn.observe(before, after, undone, values)
+
+
+def _verify(sample: Sample, host: str) -> str:
+    """A predicted class's sample (fabric/rawir_predicted.py): applied
+    once, what it added must be its prediction — every node, every field
+    but its place in the chain — and its delete must undo it."""
+    values = markers(sample, 0)
+    log.info("%s verify: %s", sample.name, values)
+    primitive, before, after, undone = _apply(sample, host, values)
+    added = {node_id: after[node_id] for node_id in set(after) - set(before)}
+    predicted = rawir(primitive)["added"]
+    problems = learn.mismatch(predicted, added, ignore=_PLACE)
+    left = sorted(i for i in set(before) | set(undone) if before.get(i) != undone.get(i))
+    problems += [f"delete left {node_id}" for node_id in left]
+    if problems:
+        raise learn.Unexplained("prediction wrong: " + "; ".join(problems))
+    return f"{len(added)} nodes"
+
+
+# Where a rule sits in its chain, and how iptables-legacy deletes it: no
+# part of what it is.
+_PLACE = ("handle", "nftHandle", "legacyArgs")
 
 
 def _learn(samples: list[Sample], host: str) -> dict[str, Any]:
     out: dict[str, Any] = {}
+    verified: dict[str, list[str]] = {}
     for sample in samples:
         hints = typing.get_type_hints(sample.primitive)
         head = {
@@ -69,6 +104,12 @@ def _learn(samples: list[Sample], host: str) -> dict[str, Any]:
             "each": dict(sample.each),
         }
         try:
+            if sample.primitive.__name__ in PREDICTED:
+                nodes = _verify(sample, host)  # raises when it is wrong
+                verified.setdefault(sample.primitive.__name__, []).append(
+                    f"{sample.name} ({nodes})"
+                )
+                continue
             first = _observe(sample, 0, host)
             second = _observe(sample, 1, host)
             out[sample.name] = {**head, **learn.template(first, second)}
@@ -79,6 +120,8 @@ def _learn(samples: list[Sample], host: str) -> dict[str, Any]:
         except (learn.Unexplained, system.CommandFailed) as exc:
             log.error("%s: %s", sample.name, exc)
             out[sample.name] = {**head, "error": str(exc)}
+    for cls, runs in verified.items():
+        out[f"zz_{cls}"] = {"class": cls, "verified": "verified with " + ", ".join(runs)}
     return out
 
 

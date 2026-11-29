@@ -2,7 +2,7 @@
 
 import type { NetworkDefinition } from "../define.ts";
 import type { InfraHostNode } from "../protocol.ts";
-import type { DockerDependencyEntry, Host } from "../types.ts";
+import type { AnyDependencyEntry, Host } from "../types.ts";
 import { serviceNodes } from "./workloads.ts";
 
 // ── infra.host ───────────────────────────────────────────────────────
@@ -33,7 +33,7 @@ function resolveEncapIp(host: Host): string | undefined {
 // base tooling (`arp`/net-tools, `ping`, `traceroute`,
 // `python`/python-is-python3 — the everyday debugging commands), an
 // OVN-cluster host needs `ovn`+`ovs`, any kernel router's netns needs
-// `ip`+`iptables`, and the apps need their own (dhclient/dhcpcd,
+// `ip`+`firewall` (its rules, ADR 0015), and the apps need their own (dhclient/dhcpcd,
 // wireguard, docker). A zerotier app needs nothing on the host: zerotier
 // runs in its container (2026-10-31). The runtime maps each abstract
 // dependency to the host's distro's packages; there is deliberately NO
@@ -57,7 +57,7 @@ export function hostDependencies(
   );
   if (kernelRouters.length > 0) {
     deps.add("ip");
-    deps.add("iptables");
+    deps.add("firewall");
     for (const kr of kernelRouters) {
       for (const side of [kr.left, kr.right]) {
         for (const app of side.apps ?? []) {
@@ -89,7 +89,7 @@ type IrDependencyEntry = NonNullable<
 
 /** One override entry as the IR carries it: a mutable copy (daemon.json
  * list values included). */
-function entryToIR(entry: DockerDependencyEntry): IrDependencyEntry {
+function entryToIR(entry: AnyDependencyEntry): IrDependencyEntry {
   if (entry.kind !== "dep.docker.daemon") return { ...entry };
   return {
     kind: entry.kind,

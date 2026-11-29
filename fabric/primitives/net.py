@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import shlex
 from collections.abc import Sequence
 from typing import ClassVar
@@ -10,6 +11,7 @@ from ip_address import IPAddress
 from ladops import linux_net as linux_net_ops
 from ladops import netns as netns_ops
 from ladops import ovs as ovs_ops
+from raw_reconciler.owners import OUR_NFT_TABLE
 
 from ..lifecycle import (
     Command,
@@ -381,6 +383,8 @@ class DhclientPrimitive(CommandPrimitive):
 _CHAIN = {"input": "INPUT", "output": "OUTPUT", "forward": "FORWARD"}
 _TARGET = {"allow": "ACCEPT", "deny": "DROP", "reject": "REJECT"}
 _BINARY = {"ipv4": "iptables", "ipv6": "ip6tables"}
+# The iptables-legacy style's programs (ADR 0015): the same syntax.
+LEGACY_BINARY = {"ipv4": "iptables-legacy", "ipv6": "ip6tables-legacy"}
 
 # One iptables line: (binary, table, chain, args).
 Line = tuple[str, str, str, tuple[str, ...]]
@@ -402,6 +406,9 @@ class FirewallRule(CommandPrimitive):
     # The NetnsPrimitive method that builds it (the old generator renders
     # a rule back into that call).
     builder: ClassVar[str] = ""
+    # The program per family: iptables-nft's (`iptables`), or the legacy
+    # style's (the Legacy* classes).
+    programs: ClassVar[dict[str, str]] = _BINARY
 
     @property
     def key(self) -> str:
@@ -415,7 +422,13 @@ class FirewallRule(CommandPrimitive):
         return _prefix(self.netns, [binary, "-t", table, verb, chain, *args])
 
     def as_primitive(self) -> Primitive:
-        lines = self.lines()
+        return self._primitive(self.lines(), (), ())
+
+    def _primitive(
+        self, lines: list[Line], before: tuple[Command, ...], after: tuple[Command, ...]
+    ) -> Primitive:
+        """`lines` appended in order and deleted in reverse — `before` the
+        first one is appended, `after` the last one is deleted."""
         return Primitive(
             key=self.key,
             nodes=tuple(
@@ -432,14 +445,16 @@ class FirewallRule(CommandPrimitive):
                 )
                 for binary, table, chain, args in lines
             ),
-            create_cmds=tuple(
+            create_cmds=before
+            + tuple(
                 Command(f"{self.host}:{line[0]} {line[2]}", self._argv("-A", line))
                 for line in lines
             ),
             delete_cmds=tuple(
                 Command(f"{self.host}:{line[0]} {line[2]} (delete)", self._argv("-D", line))
                 for line in reversed(lines)
-            ),
+            )
+            + after,
         )
 
 
@@ -449,7 +464,12 @@ class FilterRule(FirewallRule):
     that matches — from any of `sources` (but none of `exclude_sources`),
     to any of `destinations`, with `protocol`, to any of `ports`
     ((from, to), tcp/udp only); an empty list matches anything. One line
-    per source × destination × port."""
+    per source × destination × port.
+
+    iptables takes one source per rule, so excluded sources get a chain of
+    the rule's own: its lines jump there, the excluded sources RETURN to
+    the next rule, the rest gets `action` (ADR 0015 §2 — what every style
+    can express)."""
 
     family: str  # "ipv4" | "ipv6"
     direction: str  # "input" | "output" | "forward"
@@ -474,7 +494,55 @@ class FilterRule(FirewallRule):
             f"{','.join(f'{a}-{b}' for a, b in self.ports)}"
         )
 
+    @property
+    def exclude_chain(self) -> str | None:
+        """The chain of its own, when it excludes sources (iptables' chain
+        names are at most 28 characters)."""
+        if not self.exclude_sources:
+            return None
+        return f"ovnf-{hashlib.sha256(self.key.encode()).hexdigest()[:12]}"
+
+    def chain_lines(self) -> list[Line]:
+        """The lines of its own chain: the excluded sources back, the rest
+        its action."""
+        chain = self.exclude_chain
+        if chain is None:
+            return []
+        binary = self.programs[self.family]
+        back = [
+            (binary, "filter", chain, ("-s", source, "-j", "RETURN"))
+            for source in self.exclude_sources
+        ]
+        return [*back, (binary, "filter", chain, ("-j", _TARGET[self.action]))]
+
+    def as_primitive(self) -> Primitive:
+        chain = self.exclude_chain
+        if chain is None:
+            return super().as_primitive()
+        binary = self.programs[self.family]
+        own = (binary, "-t", "filter")
+        return self._primitive(
+            self.chain_lines() + self.lines(),
+            (
+                Command(
+                    f"{self.host}:{binary} chain {chain}", _prefix(self.netns, (*own, "-N", chain))
+                ),
+            ),
+            (
+                Command(
+                    f"{self.host}:{binary} chain {chain} (flush)",
+                    _prefix(self.netns, (*own, "-F", chain)),
+                ),
+                Command(
+                    f"{self.host}:{binary} chain {chain} (delete)",
+                    _prefix(self.netns, (*own, "-X", chain)),
+                ),
+            ),
+        )
+
     def lines(self) -> list[Line]:
+        """Its lines in the built-in chain."""
+        target = self.exclude_chain or _TARGET[self.action]
         out: list[Line] = []
         for source in self.sources or (None,):
             for destination in self.destinations or (None,):
@@ -482,8 +550,6 @@ class FilterRule(FirewallRule):
                     args: list[str] = []
                     if source is not None:
                         args += ["-s", source]
-                    for excluded in self.exclude_sources:
-                        args += ["!", "-s", excluded]
                     if destination is not None:
                         args += ["-d", destination]
                     if self.protocol is not None:
@@ -491,9 +557,9 @@ class FilterRule(FirewallRule):
                     if port is not None:
                         first, last = port
                         args += ["--dport", str(first) if first == last else f"{first}:{last}"]
-                    args += ["-j", _TARGET[self.action]]
+                    args += ["-j", target]
                     out.append(
-                        (_BINARY[self.family], "filter", _CHAIN[self.direction], tuple(args))
+                        (self.programs[self.family], "filter", _CHAIN[self.direction], tuple(args))
                     )
         return out
 
@@ -513,7 +579,7 @@ class MasqRule(FirewallRule):
 
     def lines(self) -> list[Line]:
         args = ("-o", self.out_dev, "-j", "MASQUERADE")
-        return [(_BINARY[self.family], "nat", "POSTROUTING", args)]
+        return [(self.programs[self.family], "nat", "POSTROUTING", args)]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -532,7 +598,7 @@ class DefaultRule(FirewallRule):
     def lines(self) -> list[Line]:
         return [
             (binary, "filter", _CHAIN[self.direction], ("-j", _TARGET[self.action]))
-            for binary in ("iptables", "ip6tables")
+            for binary in (self.programs["ipv4"], self.programs["ipv6"])
         ]
 
 
@@ -552,7 +618,264 @@ class StatefulAccept(FirewallRule):
 
     def lines(self) -> list[Line]:
         args = ("-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT")
-        return [(_BINARY[self.family], "filter", _CHAIN[self.direction], args)]
+        return [(self.programs[self.family], "filter", _CHAIN[self.direction], args)]
+
+
+# -- the iptables-legacy style (ADR 0015) -------------------------------------
+#
+# The iptables rules, written with iptables-legacy: the same lines, another
+# program. Classes of their own — what a rule is in RawIR is keyed by class
+# (fabric/rawir_predicted.py), and nft cannot see these rules: the collector
+# reads them from iptables-legacy-save.
+
+
+@dataclasses.dataclass(frozen=True)
+class LegacyFilterRule(FilterRule):
+    programs: ClassVar[dict[str, str]] = LEGACY_BINARY
+
+
+@dataclasses.dataclass(frozen=True)
+class LegacyMasqRule(MasqRule):
+    programs: ClassVar[dict[str, str]] = LEGACY_BINARY
+
+
+@dataclasses.dataclass(frozen=True)
+class LegacyDefaultRule(DefaultRule):
+    programs: ClassVar[dict[str, str]] = LEGACY_BINARY
+
+
+@dataclasses.dataclass(frozen=True)
+class LegacyStatefulAccept(StatefulAccept):
+    programs: ClassVar[dict[str, str]] = LEGACY_BINARY
+
+
+# -- the nft style (ADR 0015) --------------------------------------------------
+#
+# The same security-group rules, written natively into a table of our own
+# per family and netns (`ip ovn_fabric`, `ip6 ovn_fabric`) with its own
+# base chains — no xtables layer (Rocky 10's kernel-modules-extra). Each
+# rule carries a comment made from its step's key: a delete finds the
+# rule's handle by it. What a rule is in RawIR is learned (ADR 0008,
+# primate/samples.py), as for every primitive.
+
+NFT_TABLE = OUR_NFT_TABLE
+_NFT_FAMILY = {"ipv4": "ip", "ipv6": "ip6"}
+_NFT_VERDICT = {"allow": "accept", "deny": "drop", "reject": "reject"}
+# Our base chains: (type, hook, priority) — the priorities iptables-nft's
+# own tables have.
+_NFT_CHAINS = {
+    "input": ("filter", "input", "filter"),
+    "forward": ("filter", "forward", "filter"),
+    "output": ("filter", "output", "filter"),
+    "postrouting": ("nat", "postrouting", "srcnat"),
+}
+
+# One nft rule: (family, chain, statement words).
+NftLine = tuple[str, str, tuple[str, ...]]
+
+
+def nft_comment(key: str, index: int) -> str:
+    """The comment that names the `index`th rule of the step `key`."""
+    digest = hashlib.sha256(f"{key}#{index}".encode()).hexdigest()[:16]
+    return f"ovn-fabric:{digest}"
+
+
+def _nft_string(value: str) -> str:
+    return f'"{value}"'
+
+
+def _nft_addr(family: str, field: str, value: str, negate: bool = False) -> tuple[str, ...]:
+    return (_NFT_FAMILY[family], field, *(("!=",) if negate else ()), value)
+
+
+@dataclasses.dataclass(frozen=True)
+class NftRule(CommandPrimitive):
+    """Base of the security-group rules in the nft style: what a
+    FirewallRule is for iptables. Create makes our table and base chain if
+    missing (`nft add` leaves them as they are) and appends the rules;
+    delete removes each by the handle its comment has now."""
+
+    host: str
+    netns: str
+
+    @property
+    def key(self) -> str:
+        raise NotImplementedError
+
+    def lines(self) -> list[NftLine]:
+        raise NotImplementedError
+
+    def as_primitive(self) -> Primitive:
+        lines = self.lines()
+        comments = [nft_comment(self.key, index) for index in range(len(lines))]
+        create: list[Command] = []
+        made: set[tuple[str, str]] = set()
+        for (family, chain, statement), comment in zip(lines, comments, strict=True):
+            nft = _NFT_FAMILY[family]
+            if (nft, chain) not in made:
+                made.add((nft, chain))
+                kind, hook, priority = _NFT_CHAINS[chain]
+                create += [
+                    Command(
+                        f"{self.host}:nft table {nft} {NFT_TABLE}",
+                        _prefix(self.netns, ("nft", "add", "table", nft, NFT_TABLE)),
+                    ),
+                    Command(
+                        f"{self.host}:nft chain {nft} {chain}",
+                        _prefix(
+                            self.netns,
+                            ("nft", "add", "chain", nft, NFT_TABLE, chain)
+                            + ("{", "type", kind, "hook", hook, "priority", priority, ";")
+                            + ("policy", "accept", ";", "}"),
+                        ),
+                    ),
+                ]
+            create.append(
+                Command(
+                    f"{self.host}:nft {nft} {chain}",
+                    _prefix(
+                        self.netns,
+                        ("nft", "add", "rule", nft, NFT_TABLE, chain, *statement)
+                        + ("comment", _nft_string(comment)),
+                    ),
+                )
+            )
+        delete = [
+            Command(
+                f"{self.host}:nft {_NFT_FAMILY[family]} {chain} (delete)",
+                _prefix(self.netns, ("sh", "-c", _nft_delete(_NFT_FAMILY[family], chain, comment))),
+            )
+            for (family, chain, _), comment in reversed(list(zip(lines, comments, strict=True)))
+        ]
+        return Primitive(
+            key=self.key,
+            nodes=tuple(
+                RawNodeTemplate(
+                    id=f"iptables.rule:{self.netns}|nft|{family}|{chain}|{' '.join(statement)}",
+                    kind="iptables.rule",
+                    fields={
+                        "netnsRef": f"netns:{self.netns}",
+                        "family": family,
+                        "table": NFT_TABLE,
+                        "chain": chain,
+                        "comment": comment,
+                    },
+                )
+                for (family, chain, statement), comment in zip(lines, comments, strict=True)
+            ),
+            create_cmds=tuple(create),
+            delete_cmds=tuple(delete),
+        )
+
+
+def _nft_delete(family: str, chain: str, comment: str) -> str:
+    """Delete the rule `comment` names; none there is no error."""
+    listed = f"nft -a list chain {family} {NFT_TABLE} {chain} 2>/dev/null"
+    handle = f"sed -n 's/.* comment \"{comment}\" # handle \\([0-9][0-9]*\\)$/\\1/p' | head -n 1"
+    return (
+        f"h=$({listed} | {handle}); "
+        f'[ -z "$h" ] || nft delete rule {family} {NFT_TABLE} {chain} handle "$h"'
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class NftFilterRule(NftRule):
+    """FilterRule in the nft style: one rule per source × destination ×
+    port, as there."""
+
+    family: str
+    direction: str
+    action: str
+    sources: tuple[str, ...] = ()
+    exclude_sources: tuple[str, ...] = ()
+    destinations: tuple[str, ...] = ()
+    protocol: str | None = None
+    ports: tuple[tuple[int, int], ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.ports and self.protocol not in ("tcp", "udp"):
+            raise ValueError(f"filter rule in {self.netns}: ports require tcp/udp")
+
+    @property
+    def key(self) -> str:
+        return (
+            f"nft.filter:{self.netns}|{self.family}|{self.direction}|{self.action}|"
+            f"{','.join(self.sources)}|{','.join(self.exclude_sources)}|"
+            f"{','.join(self.destinations)}|{self.protocol or ''}|"
+            f"{','.join(f'{a}-{b}' for a, b in self.ports)}"
+        )
+
+    def lines(self) -> list[NftLine]:
+        out: list[NftLine] = []
+        for source in self.sources or (None,):
+            for destination in self.destinations or (None,):
+                for port in self.ports or (None,):
+                    words: list[str] = []
+                    if source is not None:
+                        words += _nft_addr(self.family, "saddr", source)
+                    for excluded in self.exclude_sources:
+                        words += _nft_addr(self.family, "saddr", excluded, negate=True)
+                    if destination is not None:
+                        words += _nft_addr(self.family, "daddr", destination)
+                    if port is not None:
+                        first, last = port
+                        assert self.protocol is not None  # __post_init__
+                        span = str(first) if first == last else f"{first}-{last}"
+                        words += [self.protocol, "dport", span]
+                    elif self.protocol is not None:
+                        words += ["meta", "l4proto", self.protocol]
+                    words.append(_NFT_VERDICT[self.action])
+                    out.append((self.family, self.direction, tuple(words)))
+        return out
+
+
+@dataclasses.dataclass(frozen=True)
+class NftMasqRule(NftRule):
+    """MasqRule in the nft style: masquerade what leaves through `out_dev`."""
+
+    family: str
+    out_dev: str
+
+    @property
+    def key(self) -> str:
+        return f"nft.masq:{self.netns}|{self.family}|{self.out_dev}"
+
+    def lines(self) -> list[NftLine]:
+        return [(self.family, "postrouting", ("oifname", _nft_string(self.out_dev), "masquerade"))]
+
+
+@dataclasses.dataclass(frozen=True)
+class NftDefaultRule(NftRule):
+    """DefaultRule in the nft style: `action` for what no rule decided, the
+    last rule of the chain, for both families."""
+
+    direction: str
+    action: str
+
+    @property
+    def key(self) -> str:
+        return f"nft.default:{self.netns}|{self.direction}|{self.action}"
+
+    def lines(self) -> list[NftLine]:
+        verdict = (_NFT_VERDICT[self.action],)
+        return [(family, self.direction, verdict) for family in ("ipv4", "ipv6")]
+
+
+@dataclasses.dataclass(frozen=True)
+class NftStatefulAccept(NftRule):
+    """StatefulAccept in the nft style: accept the replies of accepted
+    connections."""
+
+    family: str
+    direction: str
+
+    @property
+    def key(self) -> str:
+        return f"nft.stateful:{self.netns}|{self.family}|{self.direction}"
+
+    def lines(self) -> list[NftLine]:
+        words = ("ct", "state", "established,related", "accept")
+        return [(self.family, self.direction, words)]
 
 
 @dataclasses.dataclass(frozen=True)

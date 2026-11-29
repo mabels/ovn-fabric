@@ -332,28 +332,11 @@ class NetnsPrimitiveTest(unittest.TestCase):
                     "input",
                     "allow",
                     sources=["10.0.0.0/8"],
-                    exclude_sources=["10.9.0.0/16"],
                     protocol="tcp",
                     ports=[(8000, 8100)],
                 ),
-                (
-                    "iptables",
-                    "-t",
-                    "filter",
-                    "-A",
-                    "INPUT",
-                    "-s",
-                    "10.0.0.0/8",
-                    "!",
-                    "-s",
-                    "10.9.0.0/16",
-                    "-p",
-                    "tcp",
-                    "--dport",
-                    "8000:8100",
-                    "-j",
-                    "ACCEPT",
-                ),
+                ("iptables", "-t", "filter", "-A", "INPUT", "-s", "10.0.0.0/8")
+                + ("-p", "tcp", "--dport", "8000:8100", "-j", "ACCEPT"),
             ),
         ]
         for rule, argv in cases:
@@ -361,6 +344,40 @@ class NetnsPrimitiveTest(unittest.TestCase):
                 self.assertEqual(
                     rule.as_primitive().create_cmds[0].argv, ("ip", "netns", "exec", "ns-x", *argv)
                 )
+
+    def test_excluded_sources_return_from_a_chain_of_the_rule_s_own(self) -> None:
+        # iptables refuses `-s 10.0.0.0/8 ! -s 10.9.0.0/16` ("multiple
+        # --source options not allowed", seen 2026-11-26).
+        rule = (
+            HostPrimitive("h")
+            .netns("ns-x")
+            .add_filter(
+                "ipv4",
+                "input",
+                "deny",
+                sources=["10.0.0.0/8"],
+                exclude_sources=["10.9.0.0/16", "10.8.0.0/16"],
+            )
+        )
+        chain = rule.exclude_chain
+        assert chain is not None
+        self.assertLessEqual(len(chain), 28)
+        primitive = rule.as_primitive()
+        self.assertEqual(
+            [c.argv[4:] for c in primitive.create_cmds],
+            [
+                ("iptables", "-t", "filter", "-N", chain),
+                ("iptables", "-t", "filter", "-A", chain, "-s", "10.9.0.0/16", "-j", "RETURN"),
+                ("iptables", "-t", "filter", "-A", chain, "-s", "10.8.0.0/16", "-j", "RETURN"),
+                ("iptables", "-t", "filter", "-A", chain, "-j", "DROP"),
+                ("iptables", "-t", "filter", "-A", "INPUT", "-s", "10.0.0.0/8", "-j", chain),
+            ],
+        )
+        self.assertEqual(
+            [c.argv[4:8] for c in primitive.delete_cmds],
+            [("iptables", "-t", "filter", "-D")] * 4
+            + [("iptables", "-t", "filter", "-F"), ("iptables", "-t", "filter", "-X")],
+        )
 
     def test_a_filter_rule_is_its_whole_cross_product(self) -> None:
         rule = (

@@ -9,15 +9,18 @@ those nodes are never touched:
   the fallback tunnel devices of a netns; the root netns);
 - docker: its networks' bridge interfaces, its iptables chains, jumps into
   them, rules on its bridges, the masquerade of its subnets (`docker
-  network inspect`);
+  network inspect`); with its nftables backend, every rule of its own
+  tables (`docker-bridges`);
   containers we did not start (no spec label), and whatever is inside
   the namespace of a running container (the app's own tunnel, its routes);
 - openvswitch: its datapath device and tunnel ports (`ovs-dpctl show`),
   the ids it sets itself;
 - ovn-controller: the integration bridge with its ports, the patch ports.
 
-Physical NICs are the host's too. Its other own interfaces are known from
-its config only — `mark_host`,
+Physical NICs are the host's too, and so is every rule in an nft table
+ovn-fabric does not write (firewalld's, kube-proxy's, …): ours are only in
+the iptables tables, our own `ovn_fabric` (ADR 0015) and wg-quick's. Its
+other own interfaces are known from its config only — `mark_host`,
 called by the runtime (the topology's hostInterfaces, the IR's physical
 parents) and by primate (the loopback).
 
@@ -61,6 +64,19 @@ _FALLBACK_DEVICES = (
     "erspan0",
     "ip6gre0",
 )
+
+# The nft tables a rule of ovn-fabric's can be in: iptables-nft's (the
+# iptables style), our own (the nft style, ADR 0015). wg-quick's tables
+# (`wg-quick-wg0`) are a wireguard step's (fabric/desired.py).
+OUR_NFT_TABLE = "ovn_fabric"
+_IPTABLES_TABLES = ("filter", "nat", "mangle", "raw", "security")
+_WG_QUICK_TABLE = "wg-quick-"
+
+
+def _in_our_table(node: dict[str, Any]) -> bool:
+    table = str(node.get("table", ""))
+    return table in _IPTABLES_TABLES or table == OUR_NFT_TABLE or table.startswith(_WG_QUICK_TABLE)
+
 
 # OVS's own Open_vSwitch external ids (what the chassis registration sets
 # is ours: ovn-remote, ovn-encap-*, hostname).
@@ -178,6 +194,8 @@ def _docker(nodes: Nodes) -> None:
 
     def docker_rule(node: dict[str, Any]) -> bool:
         rule = node.get("rule") or {}
+        if str(node.get("table", "")).startswith("docker"):  # its nftables backend
+            return True
         if str(node.get("chain", "")).startswith("DOCKER"):
             return True
         if str(rule.get("target") or "").startswith("DOCKER"):
@@ -187,7 +205,7 @@ def _docker(nodes: Nodes) -> None:
         # straight into FORWARD (`-i docker0 ! -o docker0`, `-o docker0
         # … RELATED,ESTABLISHED`), 28+ into DOCKER-FORWARD. Debian 13
         # ships 26 — removed as ours, its containers had no network.
-        if fields.get("iif") in bridges or fields.get("oif") in bridges:
+        if any(fields.get(key) in bridges for key in ("iif", "oif", "iifNot", "oifNot")):
             return True
         source = fields.get("src")
         if rule.get("action") == "MASQUERADE" and source:
@@ -250,6 +268,19 @@ def _ovn_controller(nodes: Nodes) -> None:
     mark(nodes, "ovn-controller", others=owned)
 
 
+def _foreign_tables(nodes: Nodes) -> None:
+    """A rule in an nft table we never write is another tool's."""
+    mark(
+        nodes,
+        "host",
+        others=[
+            node_id
+            for node_id, node in nodes.items()
+            if node["kind"] == "iptables.rule" and not _in_our_table(node)
+        ],
+    )
+
+
 def _physical(nodes: Nodes) -> None:
     """A physical NIC: nothing we could have made, used by the IR or not."""
     mark(
@@ -270,6 +301,7 @@ DISCOVER: dict[str, Callable[[Nodes], None]] = {
     "ovn-controller": _ovn_controller,
     "openvswitch": _openvswitch,
     "docker": _docker,
+    "host tables": _foreign_tables,
 }
 
 

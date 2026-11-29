@@ -1,0 +1,408 @@
+{
+ "nftables": [
+  {
+   "metainfo": {
+    "version": "1.1.5",
+    "release_name": "Commodore Bullmoose #6",
+    "json_schema_version": 1
+   }
+  },
+  {
+   "table": {
+    "family": "ip",
+    "name": "ovn_fabric",
+    "handle": 1
+   }
+  },
+  {
+   "chain": {
+    "family": "ip",
+    "table": "ovn_fabric",
+    "name": "input",
+    "handle": 1,
+    "type": "filter",
+    "hook": "input",
+    "prio": 0,
+    "policy": "accept"
+   }
+  },
+  {
+   "chain": {
+    "family": "ip",
+    "table": "ovn_fabric",
+    "name": "postrouting",
+    "handle": 8,
+    "type": "nat",
+    "hook": "postrouting",
+    "prio": 100,
+    "policy": "accept"
+   }
+  },
+  {
+   "rule": {
+    "family": "ip",
+    "table": "ovn_fabric",
+    "chain": "input",
+    "handle": 2,
+    "comment": "ovn-fabric:eeac45c90ba6c615",
+    "expr": [
+     {
+      "match": {
+       "op": "in",
+       "left": {
+        "ct": {
+         "key": "state"
+        }
+       },
+       "right": [
+        "established",
+        "related"
+       ]
+      }
+     },
+     {
+      "accept": null
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "ip",
+    "table": "ovn_fabric",
+    "chain": "input",
+    "handle": 3,
+    "comment": "ovn-fabric:ff4fd97c14cafd9b",
+    "expr": [
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "payload": {
+         "protocol": "ip",
+         "field": "saddr"
+        }
+       },
+       "right": {
+        "prefix": {
+         "addr": "10.0.0.0",
+         "len": 8
+        }
+       }
+      }
+     },
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "payload": {
+         "protocol": "ip",
+         "field": "daddr"
+        }
+       },
+       "right": "10.1.2.3"
+      }
+     },
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "payload": {
+         "protocol": "tcp",
+         "field": "dport"
+        }
+       },
+       "right": 22
+      }
+     },
+     {
+      "accept": null
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "ip",
+    "table": "ovn_fabric",
+    "chain": "input",
+    "handle": 4,
+    "comment": "ovn-fabric:5ab198672c3aa780",
+    "expr": [
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "payload": {
+         "protocol": "ip",
+         "field": "saddr"
+        }
+       },
+       "right": {
+        "prefix": {
+         "addr": "10.0.0.0",
+         "len": 8
+        }
+       }
+      }
+     },
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "payload": {
+         "protocol": "ip",
+         "field": "daddr"
+        }
+       },
+       "right": "10.1.2.3"
+      }
+     },
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "payload": {
+         "protocol": "tcp",
+         "field": "dport"
+        }
+       },
+       "right": {
+        "range": [
+         8000,
+         8100
+        ]
+       }
+      }
+     },
+     {
+      "accept": null
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "ip",
+    "table": "ovn_fabric",
+    "chain": "input",
+    "handle": 5,
+    "comment": "ovn-fabric:94c4ebf66b185a69",
+    "expr": [
+     {
+      "match": {
+       "op": "!=",
+       "left": {
+        "payload": {
+         "protocol": "ip",
+         "field": "saddr"
+        }
+       },
+       "right": {
+        "prefix": {
+         "addr": "10.9.0.0",
+         "len": 16
+        }
+       }
+      }
+     },
+     {
+      "drop": null
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "ip",
+    "table": "ovn_fabric",
+    "chain": "input",
+    "handle": 7,
+    "comment": "ovn-fabric:d80b4c235c7e9446",
+    "expr": [
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "meta": {
+         "key": "l4proto"
+        }
+       },
+       "right": "icmp"
+      }
+     },
+     {
+      "reject": {
+       "type": "icmp",
+       "expr": "port-unreachable"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "ip",
+    "table": "ovn_fabric",
+    "chain": "input",
+    "handle": 10,
+    "comment": "ovn-fabric:31273569ca647d0b",
+    "expr": [
+     {
+      "drop": null
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "ip",
+    "table": "ovn_fabric",
+    "chain": "postrouting",
+    "handle": 9,
+    "comment": "ovn-fabric:d27e620641f9f13d",
+    "expr": [
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "meta": {
+         "key": "oifname"
+        }
+       },
+       "right": "wan0"
+      }
+     },
+     {
+      "masquerade": null
+     }
+    ]
+   }
+  },
+  {
+   "table": {
+    "family": "ip6",
+    "name": "ovn_fabric",
+    "handle": 2
+   }
+  },
+  {
+   "chain": {
+    "family": "ip6",
+    "table": "ovn_fabric",
+    "name": "forward",
+    "handle": 1,
+    "type": "filter",
+    "hook": "forward",
+    "prio": 0,
+    "policy": "accept"
+   }
+  },
+  {
+   "chain": {
+    "family": "ip6",
+    "table": "ovn_fabric",
+    "name": "postrouting",
+    "handle": 3,
+    "type": "nat",
+    "hook": "postrouting",
+    "prio": 100,
+    "policy": "accept"
+   }
+  },
+  {
+   "chain": {
+    "family": "ip6",
+    "table": "ovn_fabric",
+    "name": "input",
+    "handle": 5,
+    "type": "filter",
+    "hook": "input",
+    "prio": 0,
+    "policy": "accept"
+   }
+  },
+  {
+   "rule": {
+    "family": "ip6",
+    "table": "ovn_fabric",
+    "chain": "forward",
+    "handle": 2,
+    "comment": "ovn-fabric:674e440b50496ee1",
+    "expr": [
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "payload": {
+         "protocol": "ip6",
+         "field": "saddr"
+        }
+       },
+       "right": {
+        "prefix": {
+         "addr": "fd00::",
+         "len": 8
+        }
+       }
+      }
+     },
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "payload": {
+         "protocol": "udp",
+         "field": "dport"
+        }
+       },
+       "right": 53
+      }
+     },
+     {
+      "drop": null
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "ip6",
+    "table": "ovn_fabric",
+    "chain": "postrouting",
+    "handle": 4,
+    "comment": "ovn-fabric:d496866ef7858b03",
+    "expr": [
+     {
+      "match": {
+       "op": "==",
+       "left": {
+        "meta": {
+         "key": "oifname"
+        }
+       },
+       "right": "wan0"
+      }
+     },
+     {
+      "masquerade": null
+     }
+    ]
+   }
+  },
+  {
+   "rule": {
+    "family": "ip6",
+    "table": "ovn_fabric",
+    "chain": "input",
+    "handle": 6,
+    "comment": "ovn-fabric:65cffe95c6aaffa4",
+    "expr": [
+     {
+      "drop": null
+     }
+    ]
+   }
+  }
+ ]
+}

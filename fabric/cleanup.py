@@ -37,10 +37,14 @@ def _dev(ref: str) -> str:
 
 
 def _iptables(node: Node) -> list[list[str]]:
+    table, chain = str(node["table"]), str(node["chain"])
+    legacy = node.get("legacyArgs")
+    if node.get("nftHandle") is None and legacy:  # iptables-legacy: by its arguments
+        program = "iptables-legacy" if node["family"] == "ipv4" else "ip6tables-legacy"
+        return [_in_netns(node, [program, "-t", table, "-D", chain, *map(str, legacy)])]
     if node.get("nftHandle") is None:
         return []
     family = "ip" if node["family"] == "ipv4" else "ip6"
-    table, chain = str(node["table"]), str(node["chain"])
     handle = str(node["nftHandle"])
     return [_in_netns(node, ["nft", "delete", "rule", family, table, chain, "handle", handle])]
 

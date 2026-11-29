@@ -116,6 +116,13 @@ export const DepDockerDaemon = type({
   kind: "'dep.docker.daemon'",
   settings: { "[string]": DockerDaemonValue },
 });
+// How ovn-fabric writes its firewall rules on the host (firewall only;
+// ADR 0015): iptables-nft when no entry says.
+export const FirewallStyle = type("'iptables-legacy'|'iptables-nft'|'nft'");
+export const DepFirewallStyle = type({
+  kind: "'dep.firewall.style'",
+  style: FirewallStyle,
+});
 // The IR carries every kind under any name; which kinds an abstract name
 // accepts is the author's type (src/types/host.ts) and the runtime's check
 // (fabric/hostos.py) — a predicate cannot reach the JSON Schema.
@@ -123,7 +130,8 @@ export const DependencyEntry = DepPkg.or(DepPkgFile)
   .or(DepRepo)
   .or(DepSysctl)
   .or(DepDockerMirror)
-  .or(DepDockerDaemon);
+  .or(DepDockerDaemon)
+  .or(DepFirewallStyle);
 // Per-host overrides of the runtime's distro translation, keyed by the
 // ABSTRACT dependency name (ovn, traceroute, docker, ...).
 export const DependencyOverrides = type({
@@ -978,6 +986,8 @@ export function buildJsonSchema(): Record<string, unknown> {
     DepDockerMirror: shape(DepDockerMirror),
     DockerDaemonValue: shape(DockerDaemonValue),
     DepDockerDaemon: shape(DepDockerDaemon),
+    FirewallStyle: shape(FirewallStyle),
+    DepFirewallStyle: shape(DepFirewallStyle),
     DependencyEntry: shape(DependencyEntry),
     DependencyOverrides: shape(DependencyOverrides),
     HostReconcile: shape(HostReconcile),

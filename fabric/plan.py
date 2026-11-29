@@ -55,6 +55,8 @@ from .emit import (
     _service_faces,
     unit_name,
 )
+from .emit.firewall import WRITERS
+from .hostos import DEFAULT_FIREWALL_STYLE
 from .lifecycle import (
     CaptureOperation,
     RuntimeRef,
@@ -252,23 +254,38 @@ def _scope(scope: str, declare: Callable[[Emitter], None]) -> _Plan:
 
 
 def plan_units(
-    nodes: Sequence[pt.Model], host: str, addrs: Addresses | None = None
+    nodes: Sequence[pt.Model],
+    host: str,
+    addrs: Addresses | None = None,
+    firewall: pt.FirewallStyle = DEFAULT_FIREWALL_STYLE,
 ) -> list[g.Unit]:
     """The units of work `nodes` (an IR) make on `host`, in create order.
     `addrs`: the IR's addresses placed against the live view (run); without
-    it, placed against an empty one (create, ADR 0011 §3)."""
-    return [unit for plan in _plans(nodes, host, addrs) for unit in plan.units]
+    it, placed against an empty one (create, ADR 0011 §3). `firewall`: the
+    host's resolved style (fabric/hostos.py) — which writer its rules get."""
+    return [unit for plan in _plans(nodes, host, addrs, firewall) for unit in plan.units]
 
 
 def plan_operations(
-    nodes: Sequence[pt.Model], host: str, addrs: Addresses | None = None
+    nodes: Sequence[pt.Model],
+    host: str,
+    addrs: Addresses | None = None,
+    firewall: pt.FirewallStyle = DEFAULT_FIREWALL_STYLE,
 ) -> list[tuple[str, Any]]:
     """The same plan as (unit name, operation) — the typed objects (an
     AddrPrimitive, an OVSBridge, …) its units are serialized from."""
-    return [entry for plan in _plans(nodes, host, addrs) for entry in plan.operations]
+    return [entry for plan in _plans(nodes, host, addrs, firewall) for entry in plan.operations]
 
 
-def _plans(nodes: Sequence[pt.Model], host: str, addrs: Addresses | None) -> list[_Plan]:
+def _plans(
+    nodes: Sequence[pt.Model],
+    host: str,
+    addrs: Addresses | None,
+    firewall: pt.FirewallStyle,
+) -> list[_Plan]:
+    writer = WRITERS.get(firewall)
+    if writer is None:
+        raise PlanError(f"firewall style {firewall.value!r} is not built yet (ADR 0015)")
     all_nodes = list(nodes)
     # Every address the IR leaves to the runtime, placed (ADR 0011 §3b):
     # one metadata object, handed to everything that emits an address.
@@ -288,7 +305,12 @@ def _plans(nodes: Sequence[pt.Model], host: str, addrs: Addresses | None) -> lis
             _scope(
                 name,
                 functools.partial(
-                    _emit_kernel_router_owner, owner, _netns_name(name), all_nodes, addrs
+                    _emit_kernel_router_owner,
+                    owner,
+                    _netns_name(name),
+                    all_nodes,
+                    addrs,
+                    writer,
                 ),
             )
         )

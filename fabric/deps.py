@@ -21,9 +21,10 @@ from typing import Any
 from protocol import generated as pt
 from protocol.hydrate import hydrate_nodes
 
-# The live RawIR collector needs nft on every host; this is runtime
-# knowledge, so it is added here rather than generated into the IR.
-CORE_DEPS = ("nftables",)
+# The live RawIR collector reads every host's rules with nft, which the
+# firewall dependency brings in each style; this is runtime knowledge, so
+# it is added here rather than generated into the IR.
+CORE_DEPS = ("firewall",)
 
 
 def abstract_deps(host_node: pt.InfraHostNode) -> list[dict[str, Any]]:

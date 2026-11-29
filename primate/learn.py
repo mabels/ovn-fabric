@@ -19,7 +19,7 @@ between them is volatile (a UUID, an ifindex) and is left out.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from ip_address import IPAddress
@@ -238,6 +238,24 @@ def template(first: dict[str, Any], second: dict[str, Any]) -> dict[str, Any]:
         "volatile": sorted(volatile),
         "leftover": sorted(set(first["leftover"]) | set(second["leftover"])),
     }
+
+
+def mismatch(
+    predicted: Mapping[str, Any], observed: Mapping[str, Any], ignore: Sequence[str] = ()
+) -> list[str]:
+    """How `observed` nodes differ from `predicted` ones: ids only on one
+    side, and per node the fields that differ (but `ignore`)."""
+    out = [f"predicted, not there: {i}" for i in sorted(set(predicted) - set(observed))]
+    out += [f"there, not predicted: {i}" for i in sorted(set(observed) - set(predicted))]
+    for node_id in sorted(set(predicted) & set(observed)):
+        want, have = predicted[node_id], observed[node_id]
+        fields = sorted(
+            key
+            for key in set(want) | set(have)
+            if key not in ignore and want.get(key) != have.get(key)
+        )
+        out += [f"{node_id}.{key}: {want.get(key)!r} != {have.get(key)!r}" for key in fields]
+    return out
 
 
 def no_trace(free: Mapping[str, Any], learned: Mapping[str, Any]) -> None:
