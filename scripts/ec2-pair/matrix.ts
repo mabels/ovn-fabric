@@ -626,12 +626,18 @@ const cmd = command({
     maxAttempts: option({
       long: "max-attempts",
       type: number,
-      defaultValue: () => 12,
+      defaultValue: () => 20,
     }),
     retryBackoff: option({
       long: "retry-backoff-seconds",
       type: number,
       defaultValue: () => 3,
+    }),
+    verifyTimeout: option({
+      long: "verify-timeout-seconds",
+      description: "keep retrying verification for this long",
+      type: number,
+      defaultValue: () => 240,
     }),
     deployConcurrency: option({
       long: "deploy-concurrency",
@@ -704,6 +710,7 @@ const cmd = command({
     const checkTimeoutMs = Math.max(5000, a.checkTimeout * 1000);
     const maxAttempts = Math.max(1, a.maxAttempts);
     const backoffMs = Math.max(0, a.retryBackoff * 1000);
+    const verifyTimeoutMs = Math.max(0, a.verifyTimeout * 1000);
 
     let net: Net | undefined;
     const created = new Set<string>();
@@ -892,6 +899,8 @@ const cmd = command({
         testOk: false,
         recorded: false,
       }));
+
+      const verifyDeadline = Date.now() + verifyTimeoutMs;
 
       const record = (c: CheckState) => {
         if (c.recorded) return;
@@ -1114,13 +1123,25 @@ const cmd = command({
         const pending = checks.filter((c) => !c.settled && !c.verifyOk);
         if (pending.length === 0) break;
         const now = Date.now();
+        if (now >= verifyDeadline) {
+          for (const c of pending) {
+            c.settled = true;
+            console.log(
+              `FAIL verify ${c.item.m.base} (attempt ${c.attempts}, ` +
+                `${a.verifyTimeout}s timeout): ${
+                  c.error ?? c.line ?? "not ready"
+                }`,
+            );
+          }
+          break;
+        }
         const ready = pending.filter((c) => c.nextAt <= now).slice(
           0,
           checkConcurrency,
         );
         if (ready.length === 0) {
           const next = Math.min(...pending.map((c) => c.nextAt));
-          await sleep(Math.max(50, next - now));
+          await sleep(Math.max(50, Math.min(next - now, verifyDeadline - now)));
           continue;
         }
 
