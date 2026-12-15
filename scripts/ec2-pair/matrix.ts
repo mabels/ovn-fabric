@@ -637,7 +637,7 @@ const cmd = command({
       long: "verify-timeout-seconds",
       description: "keep retrying verification for this long",
       type: number,
-      defaultValue: () => 240,
+      defaultValue: () => 360,
     }),
     deployConcurrency: option({
       long: "deploy-concurrency",
