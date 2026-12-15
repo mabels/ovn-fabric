@@ -120,6 +120,22 @@ const MATRIX: MatrixItem[] = [
     testedIp: "10.42.0.25",
   },
   {
+    base: "m-fed45-x86",
+    os: "fedora",
+    version: "45",
+    arch: "amd64",
+    testerIp: "10.42.0.30",
+    testedIp: "10.42.0.31",
+  },
+  {
+    base: "m-fed45-arm",
+    os: "fedora",
+    version: "45",
+    arch: "arm64",
+    testerIp: "10.42.0.32",
+    testedIp: "10.42.0.33",
+  },
+  {
     base: "m-rocky10-x86",
     os: "rocky",
     version: "10",
