@@ -1184,13 +1184,18 @@ Deno.test("tunnelRouterEndpoint: zerotier is a docker app with its state volume"
     apps?: Array<{
       kind: string;
       cmd?: string[];
-      build?: { dockerfile?: string };
+      build?: { dockerfile?: string; from?: string };
       volumes?: Array<{ host: string; container: string }>;
       stateFiles?: Array<{ path: string; content?: string }>;
       tunnel?: { iface: string; routes: string[] };
     }>;
   };
   const app = right.apps?.find((a) => a.kind === "docker");
+  assertEquals(app?.build?.from, "debian:trixie-slim");
+  assertEquals(
+    app?.build?.dockerfile?.includes("FROM debian:trixie-slim"),
+    true,
+  );
   assertEquals(
     app?.build?.dockerfile?.includes("ZT_NETWORK_ID=02cfbec15c2319ff"),
     true,
@@ -1290,7 +1295,7 @@ function tailscaleRight(
       kind: string;
       name?: string;
       cmd?: string[];
-      build?: { dockerfile?: string };
+      build?: { dockerfile?: string; from?: string };
       volumes?: Array<{ host: string; container: string }>;
       stateFiles?: Array<
         { path: string; content?: string; mode?: string; keep?: boolean }
@@ -1323,6 +1328,8 @@ Deno.test("tunnelRouterEndpoint: tailscale is a docker app with its key as a 600
     { path: `${state}/authkey`, content: "the-key\n", mode: "600" },
   ]);
   const dockerfile = app?.build?.dockerfile ?? "";
+  assertEquals(app?.build?.from, "debian:trixie-slim");
+  assertEquals(dockerfile.includes("FROM debian:trixie-slim"), true);
   assertEquals(dockerfile.includes("the-key"), false);
   for (
     const part of [
@@ -1362,9 +1369,12 @@ Deno.test("tunnelRouterEndpoint: tailscale typed options map to up args", () => 
     exitNodeAllowLanAccess: true,
     snatSubnetRoutes: true,
     ssh: true,
+    baseImage: "ubuntu:24.04",
     upArgs: ["--advertise-connector=false"],
   });
   const app = right.apps?.find((a) => a.kind === "docker");
+  assertEquals(app?.build?.from, "ubuntu:24.04");
+  assertEquals(app?.build?.dockerfile?.includes("FROM ubuntu:24.04"), true);
   const dockerfile = app?.build?.dockerfile ?? "";
   for (
     const part of [
@@ -1422,6 +1432,213 @@ Deno.test("tunnelRouterEndpoint: a tailscale node's state is a 600 seed, its key
   // No key: the restored node is logged in already.
   assertEquals(dockerfile.includes("--auth-key"), false);
   assertEquals(dockerfile.includes("_machinekey"), false);
+});
+
+/** The netbird container a tunnel endpoint with `service` becomes. */
+function netbirdRight(
+  service: Extract<RouterEndpointService, { kind: "netbird" }>,
+) {
+  const network = defineNetwork("test-net", (net) => {
+    const host = net.localHost({ name: "chassis-1" });
+    const backbone = net.collisionDomain("backbone");
+    const nb = net.routingDomain("Netbird-route");
+    const r1 = net.defineOvnRouter("router-nb", (router) => ({
+      routingDomains: [],
+      endpoints: [
+        router.tunnelRouterEndpoint({
+          routingDomains: [nb],
+          host,
+          transit: transitNetwork(
+            IPv4.parse("10.12.89.1/28"),
+            IPv6.parse("fd00::10:12:89:1/124"),
+          ),
+          upstream: transitNetwork(
+            IPv4.parse("10.12.90.1/28"),
+            IPv6.parse("fd00::10:12:90:1/124"),
+          ),
+          routes: [
+            { dst: IPv4.parse("100.77.0.0/16") },
+            { dst: IPv6.parse("fdd1:fd09:ac4d:b395::/64") },
+          ],
+          services: [
+            service,
+          ],
+          upstreamBackbone: {
+            l2Segment: backbone,
+            ipaddrs: [IPv4.parse("172.22.0.152/16")],
+          },
+        }),
+        router.ovnRouterEndpoint({
+          l2Segment: backbone,
+          ipaddrs: [IPv4.parse("172.22.0.142/16")],
+        }),
+      ],
+    }));
+    return { routers: [r1] };
+  });
+  const nodes = pinnedIR(network);
+  const right = node(nodes, "kernelrouter:router-nb|side:right").data as {
+    apps?: Array<{
+      kind: string;
+      name?: string;
+      image?: string;
+      cmd?: string[];
+      run?: string[];
+      build?: { dockerfile?: string; from?: string };
+      volumes?: Array<{ host: string; container: string }>;
+      stateFiles?: Array<
+        { path: string; content?: string; mode?: string; keep?: boolean }
+      >;
+      securityEnable?: string[];
+      securityGroups?: Array<{ name: string }>;
+      tunnel?: { iface: string; routes: string[] };
+    }>;
+  };
+  return right;
+}
+
+Deno.test("tunnelRouterEndpoint: netbird is a docker app with its key as a 600 file", () => {
+  const right = netbirdRight({
+    kind: "netbird",
+    managementUrl: "https://nb.example",
+    setupKey: "nb-key",
+    state: '{"PrivateKey":"k"}',
+    masq: ["ipv4"],
+  });
+  const app = right.apps?.find((a) => a.kind === "docker");
+  assertEquals(app?.name, "router-nb");
+  assertEquals(app?.image, "netbirdio/netbird:latest");
+  assertEquals(app?.build, undefined);
+  assertEquals(app?.cmd?.[0], "/bin/sh");
+  assertEquals(app?.cmd?.[1], "-c");
+  assertEquals(app?.securityEnable, ["TUN"]);
+  assertEquals(app?.run, [
+    "--entrypoint",
+    "",
+    "-e",
+    "NB_LOG_FILE=console",
+    "--cap-add",
+    "SYS_ADMIN",
+    "--cap-add",
+    "SYS_RESOURCE",
+    "--dns",
+    "1.1.1.1",
+  ]);
+  const state = "/var/lib/ovn-fabric/router-nb/netbird";
+  assertEquals(app?.volumes, [{ host: state, container: "/var/lib/netbird" }]);
+  assertEquals(app?.stateFiles, [
+    { path: `${state}/setupkey`, content: "nb-key\n", mode: "600" },
+    {
+      path: `${state}/default.json`,
+      content: '{"PrivateKey":"k"}',
+      mode: "600",
+      keep: true,
+    },
+  ]);
+  const script = app?.cmd?.[2] ?? "";
+  assertEquals(script.includes("nb-key"), false);
+  for (
+    const part of [
+      "netbird service run",
+      "/var/run/netbird.sock",
+      "--management-url=https://nb.example",
+      "--setup-key-file=/var/lib/netbird/setupkey",
+      "--interface-name=wt0",
+      "--hostname=router-nb",
+      "--no-browser",
+      "--disable-dns",
+      "--disable-firewall",
+    ]
+  ) {
+    assertEquals(script.includes(part), true, part);
+  }
+  for (
+    const absent of [
+      "--disable-client-routes",
+      "--disable-server-routes",
+      "--disable-ipv6",
+      "--block-inbound",
+      "--block-lan-access",
+      "--force-relay",
+      "--allow-server-ssh",
+    ]
+  ) {
+    assertEquals(script.includes(absent), false, absent);
+  }
+  assertEquals(app?.tunnel, {
+    iface: "wt0",
+    routes: [],
+  });
+  assertEquals(app?.securityGroups?.length, 1);
+});
+
+Deno.test("tunnelRouterEndpoint: netbird typed options map to up args", () => {
+  const right = netbirdRight({
+    kind: "netbird",
+    managementUrl: "https://nb.example",
+    hostname: "custom",
+    disableDns: false,
+    disableFirewall: false,
+    disableClientRoutes: true,
+    disableServerRoutes: true,
+    disableIpv6: true,
+    blockInbound: true,
+    blockLanAccess: true,
+    forceRelay: true,
+    allowServerSsh: true,
+    wireguardPort: 51821,
+    mtu: 1420,
+    upArgs: ["--enable-local-metrics"],
+  });
+  const app = right.apps?.find((a) => a.kind === "docker");
+  assertEquals(app?.image, "netbirdio/netbird:latest");
+  assertEquals(app?.build, undefined);
+  const script = app?.cmd?.[2] ?? "";
+  for (
+    const part of [
+      "--hostname=custom",
+      "--wireguard-port=51821",
+      "--mtu=1420",
+      "--disable-client-routes",
+      "--disable-server-routes",
+      "--disable-ipv6",
+      "--block-inbound",
+      "--block-lan-access",
+      "--force-relay",
+      "--allow-server-ssh",
+      "--enable-local-metrics",
+    ]
+  ) {
+    assertEquals(script.includes(part), true, part);
+  }
+  // Explicit false keeps DNS/firewall enabled.
+  assertEquals(script.includes("--disable-dns"), false);
+  assertEquals(script.includes("--disable-firewall"), false);
+  assertEquals(script.includes("--hostname=router-nb"), false);
+  assertEquals(script.includes("--setup-key-file"), false);
+});
+
+Deno.test("tunnelRouterEndpoint: netbird validates port and mtu", () => {
+  assertThrows(
+    () =>
+      netbirdRight({
+        kind: "netbird",
+        managementUrl: "https://nb.example",
+        wireguardPort: 0,
+      }),
+    Error,
+    "wireguardPort must be 1..65535",
+  );
+  assertThrows(
+    () =>
+      netbirdRight({
+        kind: "netbird",
+        managementUrl: "https://nb.example",
+        mtu: 100,
+      }),
+    Error,
+    "mtu must be 576..65535",
+  );
 });
 
 // The ZeroTier docker app keeps its identity under the router's state

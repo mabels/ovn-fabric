@@ -165,6 +165,8 @@ export type RouterEndpointService =
   | {
     readonly kind: "zerotier";
     readonly networkId: string;
+    /** Base image for the built container; default `debian:trixie-slim`. */
+    readonly baseImage?: string;
     readonly masq?: readonly ("ipv4" | "ipv6")[];
     readonly routes?: readonly RouterEndpointRoute[];
     /** Reuse an existing ZeroTier node identity: the exact
@@ -178,6 +180,8 @@ export type RouterEndpointService =
     readonly kind: "tailscale";
     /** The control server (e.g. a headscale), `tailscale up --login-server`. */
     readonly loginServer: string;
+    /** Base image for the built container; default `debian:trixie-slim`. */
+    readonly baseImage?: string;
     /** A pre-auth key: written to a file of mode 600 in its state
      * directory, read by `tailscale up --auth-key=file:…` — never in env.
      * Optional: a node restored from `state` is logged in already. */
@@ -210,6 +214,46 @@ export type RouterEndpointService =
     /** Run Tailscale SSH server (`--ssh`). */
     readonly ssh?: boolean;
     /** Escape hatch for unmodeled `tailscale up` options, appended last. */
+    readonly upArgs?: readonly string[];
+    readonly masq?: readonly ("ipv4" | "ipv6")[];
+    readonly routes?: readonly RouterEndpointRoute[];
+  }
+  | {
+    readonly kind: "netbird";
+    /** The management server, `netbird up --management-url`. */
+    readonly managementUrl: string;
+    /** A setup key: written to a file of mode 600 in its state directory,
+     * read by `netbird up --setup-key-file=…` — never on a command line. */
+    readonly setupKey?: string;
+    /** The node profile (NetBird's default.json: private key, device
+     * identity, saved settings), seeded only when missing — NetBird keeps
+     * it up to date — so a lost state directory comes back as the same node. */
+    readonly state?: string;
+    /** Node name at the management server (`--hostname`); default: router name. */
+    readonly hostname?: string;
+    /** Don't let NetBird configure DNS (`--disable-dns`, default true). */
+    readonly disableDns?: boolean;
+    /** Don't let NetBird modify firewall rules (`--disable-firewall`, default true). */
+    readonly disableFirewall?: boolean;
+    /** Ignore client routes received from management (`--disable-client-routes`). */
+    readonly disableClientRoutes?: boolean;
+    /** Don't act as a router for server routes (`--disable-server-routes`). */
+    readonly disableServerRoutes?: boolean;
+    /** Don't request/use an IPv6 overlay address (`--disable-ipv6`). */
+    readonly disableIpv6?: boolean;
+    /** Block inbound connections locally (`--block-inbound`). */
+    readonly blockInbound?: boolean;
+    /** Block local LAN access as a router/exit node (`--block-lan-access`). */
+    readonly blockLanAccess?: boolean;
+    /** Never try direct P2P, always relay (`--force-relay`). */
+    readonly forceRelay?: boolean;
+    /** Run NetBird's embedded SSH server (`--allow-server-ssh`). */
+    readonly allowServerSsh?: boolean;
+    /** WireGuard listen port inside the container netns (`--wireguard-port`). */
+    readonly wireguardPort?: number;
+    /** WireGuard interface MTU (`--mtu`). */
+    readonly mtu?: number;
+    /** Escape hatch for unmodeled `netbird up` options, appended last. */
     readonly upArgs?: readonly string[];
     readonly masq?: readonly ("ipv4" | "ipv6")[];
     readonly routes?: readonly RouterEndpointRoute[];

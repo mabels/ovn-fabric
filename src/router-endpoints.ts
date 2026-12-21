@@ -33,7 +33,9 @@ import type {
   TunnelRouterEndpoint,
 } from "./types.ts";
 import { type Addr, IpNet, prefixOf, toAddr, toAddrs } from "./ipnet.ts";
-import { defineService, dockerAppOf } from "./service.ts";
+import { netbirdApp } from "./vpn/netbird.ts";
+import { tailscaleApp } from "./vpn/tailscale.ts";
+import { zerotierApp } from "./vpn/zerotier.ts";
 
 /** The slice of NetworkBuilder the endpoint builders need — state and
  * registration stay on the builder, this just names what they touch. */
@@ -526,137 +528,18 @@ export function buildKernelRouterEndpoint(
  * — a tunnel router anchors one domain from its LEFT (the tunnel's
  * default) and participates in another from its RIGHT (e.g.
  * Voda-defaultRoute on the backbone side). */
-// A zerotier tunnel's device: the container's netns holds only this one.
-const ZEROTIER_IFACE = "zt0";
+// The base image for the container-built tunnel gateways (ZeroTier,
+// Tailscale); a gateway may override it with `baseImage`.
+const DEFAULT_VPN_BASE_IMAGE = "debian:trixie-slim";
 
-// A tailscale tunnel's device (`tailscaled --tun`).
-const TAILSCALE_IFACE = "tailscale0";
-
-/** A Tailscale (or headscale) node as the container that owns its tunnel:
- * `tailscaled` in the foreground, `tailscale up` once — with the pre-auth
- * key from its state directory (mode 600) when there is one. Its
- * `tailscaled.state` is seeded from `state` when missing: the same node
- * after its directory was lost, logged in without a key. Its own netfilter rules are off
- * (`--netfilter-mode=off`): the image needs no network tools, its device
- * is wired from the host (masq, routes) like ZeroTier's. */
-function tailscaleApp(
-  routerName: string,
-  workload: Extract<RouterEndpointService, { kind: "tailscale" }>,
-  routes: readonly RouterEndpointRoute[],
-  masqGroup: SecurityGroupRef<"kernel"> | undefined,
-): KernelApp {
-  const state = `/var/lib/ovn-fabric/${routerName}/tailscale`;
-  const inside = "/var/lib/tailscale";
-  // The node's name at the control server: the router's, not the
-  // container's random hostname — a reinstall shows up as the same name.
-  // A typed hostname wins; otherwise an explicit --hostname in upArgs wins.
-  const hostname = workload.hostname ??
-    ((workload.upArgs ?? []).some((a) => a.startsWith("--hostname"))
-      ? undefined
-      : routerName);
-  const advertiseRoutes = (workload.advertiseRoutes ?? [])
-    .map((r) => r.trim())
-    .filter((r) => r.length > 0);
-  const tags = (workload.tags ?? [])
-    .flatMap((t) => t.split(","))
-    .map((t) => t.trim())
-    .filter((t) => t.length > 0)
-    .map((t) => t.startsWith("tag:") ? t : `tag:${t}`);
-  const up = [
-    "tailscale",
-    "up",
-    `--login-server=${workload.loginServer}`,
-    ...(workload.authKey !== undefined
-      ? [`--auth-key=file:${inside}/authkey`]
-      : []),
-    "--netfilter-mode=off",
-    ...(hostname !== undefined ? [`--hostname=${hostname}`] : []),
-    `--accept-dns=${workload.acceptDns ?? false}`,
-    `--accept-routes=${workload.acceptRoutes ?? true}`,
-    `--snat-subnet-routes=${workload.snatSubnetRoutes ?? false}`,
-    ...(advertiseRoutes.length > 0
-      ? [`--advertise-routes=${advertiseRoutes.join(",")}`]
-      : []),
-    ...(workload.advertiseExitNode ? ["--advertise-exit-node"] : []),
-    ...(workload.advertiseConnector ? ["--advertise-connector"] : []),
-    ...(tags.length > 0 ? [`--advertise-tags=${tags.join(",")}`] : []),
-    ...(workload.exitNode !== undefined && workload.exitNode.trim() !== ""
-      ? [`--exit-node=${workload.exitNode.trim()}`]
-      : []),
-    ...(workload.exitNodeAllowLanAccess
-      ? ["--exit-node-allow-lan-access"]
-      : []),
-    ...(workload.ssh ? ["--ssh"] : []),
-    ...(workload.upArgs ?? []),
-  ].join(" ");
-  // The container's program: the daemon in the background only until it
-  // listens, `tailscale up`, then waiting on the daemon — the container
-  // loses its app when tailscaled ends (a run starts it again).
-  const script = [
-    "#!/bin/sh",
-    "exec >/proc/1/fd/1 2>&1",
-    `tailscaled --state=${inside}/tailscaled.state --tun=${TAILSCALE_IFACE} &`,
-    "daemon=$!",
-    "for i in $(seq 1 30); do",
-    "  [ -S /var/run/tailscale/tailscaled.sock ] && break",
-    "  sleep 1",
-    "done",
-    `${up} || echo "tailscale-up: up failed"`,
-    'wait "$daemon"',
-  ];
-  const lines = script
-    .map((line) => `      '${line.replaceAll("'", `'\\''`)}'`)
-    .join(" \\\n");
-  const dockerfile = `
-FROM ubuntu:24.04
-RUN apt-get update && apt-get install -y --no-install-recommends \\
-      ca-certificates curl \\
- && curl -fsSL https://tailscale.com/install.sh | sh \\
- && rm -rf /var/lib/apt/lists/*
-RUN printf '%s\\n' \\
-${lines} \\
-      > /usr/local/bin/tailscale-up \\
- && chmod 755 /usr/local/bin/tailscale-up
-`;
-  // The container, as a Service: it makes its tun device itself
-  // (tailscaled --tun) — that, and nothing else.
-  const service = defineService(routerName, {
-    image: `ovn-fabric-${routerName}-tailscale`,
-    cmd: ["/usr/local/bin/tailscale-up"],
-    build: { from: "ubuntu:24.04", dockerfile },
-    securityEnable: ["TUN"],
-  });
-  return {
-    kind: "docker",
-    ...dockerAppOf(service),
-    name: routerName, // the container is the gateway (its netns)
-    volumes: [{ host: state, container: inside }],
-    run: ["--dns", "1.1.1.1"],
-    stateFiles: [
-      ...(workload.authKey !== undefined
-        ? [{
-          path: `${state}/authkey`,
-          content: `${workload.authKey}\n`,
-          mode: "600",
-        }]
-        : []),
-      ...(workload.state !== undefined
-        ? [{
-          path: `${state}/tailscaled.state`,
-          content: workload.state,
-          mode: "600",
-          keep: true,
-        }]
-        : []),
-    ],
-    securityGroups: masqGroup ? [masqGroup] : [],
-    tunnel: {
-      iface: TAILSCALE_IFACE,
-      routes: routes.filter((r) => !r.via).map((r) =>
-        prefixOf(r.dst).to_string()
-      ),
-    },
-  };
+function vpnBaseImage(routerName: string, value: string | undefined): string {
+  const base = value ?? DEFAULT_VPN_BASE_IMAGE;
+  if (base === "" || /\s/.test(base)) {
+    throw new Error(
+      `tunnelRouterEndpoint "${routerName}": baseImage must be non-empty without whitespace`,
+    );
+  }
+  return base;
 }
 
 export function buildTunnelRouterEndpoint(
@@ -698,12 +581,13 @@ export function buildTunnelRouterEndpoint(
   // lives ON the workload (masq), not as separate kernel.*.masq services.
   const workload = (services ?? []).find(
     (s) =>
-      s.kind === "wireguard" || s.kind === "zerotier" || s.kind === "tailscale",
+      s.kind === "wireguard" || s.kind === "zerotier" ||
+      s.kind === "tailscale" || s.kind === "netbird",
   );
   if (workload === undefined) {
     throw new Error(
       `tunnelRouterEndpoint "${routerName}": services[] must include a ` +
-        `wireguard, zerotier or tailscale workload`,
+        `wireguard, zerotier, tailscale or netbird workload`,
     );
   }
   const masq = workload.masq ?? [];
@@ -726,79 +610,22 @@ export function buildTunnelRouterEndpoint(
         securityGroups: masqGroup ? [masqGroup] : [],
       }
       : workload.kind === "tailscale"
-      ? tailscaleApp(routerName, workload, routes ?? [], masqGroup)
-      : (() => {
-        const ztNetworkId = workload.networkId;
-        const ztRoutes = (routes ?? [])
-          .filter((route) => !route.via)
-          .map((route) => prefixOf(route.dst).to_string());
-        // The container's program, baked into the image at build time (one
-        // image per router): only the daemon, in the foreground, so that it
-        // is gone from the container when it ends (a run starts it again).
-        // What it joins and how its device is named is in its state files;
-        // its device is wired from the host (DockerApp's `tunnel`) — the
-        // image need not have `ip` or `iptables`.
-        // It is started with `docker exec -d`, so its output would go
-        // nowhere: it writes to the container's main process instead —
-        // `docker logs <container>` shows it.
-        const ztScript = [
-          "#!/bin/sh",
-          "exec >/proc/1/fd/1 2>&1",
-          "exec /usr/sbin/zerotier-one /var/lib/zerotier-one",
-        ];
-        const ztState = `/var/lib/ovn-fabric/${routerName}/zerotier`;
-        // Written with printf, one single-quoted argument per line — works
-        // with every docker builder (a Dockerfile heredoc needs BuildKit).
-        const ztScriptLines = ztScript
-          .map((line) => `      '${line.replaceAll("'", `'\\''`)}'`)
-          .join(" \\\n");
-        const dockerfile = `
-FROM ubuntu:24.04
-RUN apt-get update && apt-get install -y --no-install-recommends \\
-      ca-certificates curl \\
- && curl -fsSL https://install.zerotier.com | bash \\
- && rm -rf /var/lib/apt/lists/*
-RUN mkdir -p /var/lib/zerotier-one
-ENV ZT_NETWORK_ID=${ztNetworkId}
-RUN printf '%s\\n' \\
-${ztScriptLines} \\
-      > /usr/local/bin/zerotier-up \\
- && chmod 755 /usr/local/bin/zerotier-up
-`;
-        // The container, as a Service: it makes its tun device itself
-        // (zt0) — that, and nothing else.
-        const service = defineService(routerName, {
-          image: `ovn-fabric-${routerName}-zerotier`,
-          cmd: ["/usr/local/bin/zerotier-up"],
-          build: { from: "ubuntu:24.04", dockerfile },
-          securityEnable: ["TUN"],
-        });
-        return {
-          kind: "docker",
-          ...dockerAppOf(service),
-          name: routerName, // the container is the gateway (its netns)
-          volumes: [
-            {
-              host: ztState,
-              container: "/var/lib/zerotier-one",
-            },
-          ],
-          run: ["--dns", "1.1.1.1"],
-          identity: workload.identity,
-          stateFiles: [
-            // ZeroTier names its device from this file, else by itself.
-            {
-              path: `${ztState}/devicemap`,
-              content: `${ztNetworkId}=${ZEROTIER_IFACE}\n`,
-            },
-            // The network's file there is what joins it. The daemon keeps
-            // the network's config in it: kept when there.
-            { path: `${ztState}/networks.d/${ztNetworkId}.conf` },
-          ],
-          securityGroups: masqGroup ? [masqGroup] : [],
-          tunnel: { iface: ZEROTIER_IFACE, routes: ztRoutes },
-        };
-      })(),
+      ? tailscaleApp(
+        routerName,
+        workload,
+        routes ?? [],
+        masqGroup,
+        vpnBaseImage(routerName, workload.baseImage),
+      )
+      : workload.kind === "netbird"
+      ? netbirdApp(routerName, workload, masqGroup)
+      : zerotierApp(
+        routerName,
+        workload,
+        routes ?? [],
+        masqGroup,
+        vpnBaseImage(routerName, workload.baseImage),
+      ),
   ];
 
   // The OVN side: rewrite each via-less route (the tunnel's egress

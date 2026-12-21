@@ -201,7 +201,7 @@ export class Wan {
 // ── tenants ───────────────────────────────────────────────────────────────
 
 export interface VpnGatewaySpec {
-  readonly kind: "wireguard" | "zerotier" | "tailscale";
+  readonly kind: "wireguard" | "zerotier" | "tailscale" | "netbird";
   readonly host: Host;
   /** The two cables: to the tenant's core, to its own NAT gateway. */
   readonly svc: { readonly core: TransitNetwork; readonly nat: TransitNetwork };
@@ -209,6 +209,9 @@ export interface VpnGatewaySpec {
   readonly wans: readonly Wan[];
   /** The tenant's default route goes into the tunnel. */
   readonly default?: boolean;
+  /** Base image for the built tunnel container (zerotier/tailscale);
+   * default `debian:trixie-slim`. */
+  readonly baseImage?: string;
   /** Networks reached through the tunnel (besides a default). */
   readonly routes?: readonly RouterEndpointRoute[];
   readonly masq?: readonly ("ipv4" | "ipv6")[];
@@ -234,6 +237,20 @@ export interface VpnGatewaySpec {
   readonly exitNodeAllowLanAccess?: boolean;
   readonly snatSubnetRoutes?: boolean;
   readonly ssh?: boolean;
+  // netbird
+  readonly managementUrl?: string;
+  readonly setupKey?: string;
+  readonly disableDns?: boolean;
+  readonly disableFirewall?: boolean;
+  readonly disableClientRoutes?: boolean;
+  readonly disableServerRoutes?: boolean;
+  readonly disableIpv6?: boolean;
+  readonly blockInbound?: boolean;
+  readonly blockLanAccess?: boolean;
+  readonly forceRelay?: boolean;
+  readonly allowServerSsh?: boolean;
+  readonly wireguardPort?: number;
+  readonly mtu?: number;
   readonly upArgs?: readonly string[];
 }
 
@@ -339,6 +356,9 @@ export class Tenant {
             ? {
               kind: "tailscale" as const,
               loginServer: spec.loginServer,
+              ...(spec.baseImage !== undefined
+                ? { baseImage: spec.baseImage }
+                : {}),
               ...(spec.authKey !== undefined ? { authKey: spec.authKey } : {}),
               ...(spec.state !== undefined ? { state: spec.state } : {}),
               ...(spec.hostname !== undefined
@@ -373,9 +393,57 @@ export class Tenant {
               ...(spec.upArgs ? { upArgs: spec.upArgs } : {}),
               ...(spec.masq ? { masq: spec.masq } : {}),
             }
+            : spec.kind === "netbird"
+            ? {
+              kind: "netbird" as const,
+              managementUrl: spec.managementUrl,
+              ...(spec.setupKey !== undefined
+                ? { setupKey: spec.setupKey }
+                : {}),
+              ...(spec.state !== undefined ? { state: spec.state } : {}),
+              ...(spec.hostname !== undefined
+                ? { hostname: spec.hostname }
+                : {}),
+              ...(spec.disableDns !== undefined
+                ? { disableDns: spec.disableDns }
+                : {}),
+              ...(spec.disableFirewall !== undefined
+                ? { disableFirewall: spec.disableFirewall }
+                : {}),
+              ...(spec.disableClientRoutes !== undefined
+                ? { disableClientRoutes: spec.disableClientRoutes }
+                : {}),
+              ...(spec.disableServerRoutes !== undefined
+                ? { disableServerRoutes: spec.disableServerRoutes }
+                : {}),
+              ...(spec.disableIpv6 !== undefined
+                ? { disableIpv6: spec.disableIpv6 }
+                : {}),
+              ...(spec.blockInbound !== undefined
+                ? { blockInbound: spec.blockInbound }
+                : {}),
+              ...(spec.blockLanAccess !== undefined
+                ? { blockLanAccess: spec.blockLanAccess }
+                : {}),
+              ...(spec.forceRelay !== undefined
+                ? { forceRelay: spec.forceRelay }
+                : {}),
+              ...(spec.allowServerSsh !== undefined
+                ? { allowServerSsh: spec.allowServerSsh }
+                : {}),
+              ...(spec.wireguardPort !== undefined
+                ? { wireguardPort: spec.wireguardPort }
+                : {}),
+              ...(spec.mtu !== undefined ? { mtu: spec.mtu } : {}),
+              ...(spec.upArgs ? { upArgs: spec.upArgs } : {}),
+              ...(spec.masq ? { masq: spec.masq } : {}),
+            }
             : {
               kind: "zerotier" as const,
               networkId: spec.networkId,
+              ...(spec.baseImage !== undefined
+                ? { baseImage: spec.baseImage }
+                : {}),
               identity: spec.identity,
               ...(spec.masq ? { masq: spec.masq } : {}),
             };

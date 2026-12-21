@@ -15,8 +15,12 @@
 import { IPAddress } from "jsr:@adviser/ipaddress@0.2.13";
 // deno-lint-ignore no-unversioned-import -- mapped to ../src by deno.json
 import { IPv4 } from "jsr:@adviser/ovn-fabric";
-// deno-lint-ignore no-unversioned-import -- mapped to ../src by deno.json
-import type { Context, Secrets } from "jsr:@adviser/ovn-fabric/secret-types";
+import type {
+  Secrets,
+  SiteContext,
+  SiteSecrets,
+  // deno-lint-ignore no-unversioned-import -- mapped to ../src by deno.json
+} from "jsr:@adviser/ovn-fabric/secret-types";
 
 function parse(text: string): IPAddress {
   const addr = IPAddress.parse(text);
@@ -35,70 +39,125 @@ function v6(offset: string): string {
   return net.to_string();
 }
 
-// ── per context: the chassis and which interface carries which network ───
+// ── the VPN gateway secrets: production and test each have their own ─────
 
-function prod(): Context {
+function prodSecrets(): SiteSecrets {
+  return {
+    zerotier: {
+      networkId: "<<zerotier-network-id>>",
+      identity: {
+        public: "<<zerotier-identity.public>>",
+        secret: "<<zerotier-identity.secret>>",
+      },
+    },
+    tailscale: {
+      loginServer: "https://headscale.example.com",
+      hostname: "home-vpn-tailscale",
+    },
+    netbird: {
+      managementUrl: "https://netbird.example.com",
+      hostname: "home-netbird",
+    },
+    geoVpnPrivateKey: "<<wireguard-private-key>>",
+  };
+}
+
+function testSecrets(ctx: string): SiteSecrets {
+  return {
+    zerotier: {
+      networkId: "<<test-zerotier-network-id>>",
+      identity: {
+        public: "<<test-zerotier-identity.public>>",
+        secret: "<<test-zerotier-identity.secret>>",
+      },
+    },
+    tailscale: {
+      loginServer: "https://headscale.example.com",
+      hostname: `home-vpn-tailscale-${ctx}`,
+    },
+    netbird: {
+      managementUrl: "https://netbird.example.com",
+      hostname: `home-netbird-${ctx}`,
+    },
+    geoVpnPrivateKey: "<<test-wireguard-private-key>>",
+  };
+}
+
+// ── per context: the chassis, which interface carries which network, and
+//    which secret set belongs to it ───────────────────────────────────────
+
+function prod(): SiteContext {
   const eth0 = { kind: "physical", name: "eth0" } as const;
   const vlan = (vlanId: number) =>
     ({ kind: "vlan", vlanParent: eth0, vlanId }) as const;
   return {
-    chassis: { name: "ovn-prod", ipv4: IPv4.parse("192.0.2.10") },
-    ifaces: {
-      homeLan: eth0,
-      homeDmz: vlan(11),
-      neighborLan: vlan(20),
-      usaLan: vlan(30),
-      controlPlane: vlan(40),
-      wanCableBox: vlan(100),
-      wanCableModem: vlan(101),
-      wanWireless: vlan(102),
+    context: {
+      chassis: { name: "ovn-prod", ipv4: IPv4.parse("192.0.2.10") },
+      ifaces: {
+        homeLan: eth0,
+        homeDmz: vlan(11),
+        neighborLan: vlan(20),
+        usaLan: vlan(30),
+        controlPlane: vlan(40),
+        wanCableBox: vlan(100),
+        wanCableModem: vlan(101),
+        wanWireless: vlan(102),
+      },
     },
+    secrets: prodSecrets(),
   };
 }
 
 /** A test chassis: the same networks as VLANs on a trunk NIC. */
-function test(): Context {
+function test(ctx: string): SiteContext {
   const trunk = { kind: "physical", name: "ovnkern" } as const;
   const vlan = (vlanId: number) =>
     ({ kind: "vlan", vlanParent: trunk, vlanId }) as const;
   return {
-    chassis: { name: "ovn-test", ipv4: IPv4.parse("192.0.2.11") },
-    ifaces: {
-      homeLan: vlan(1010),
-      homeDmz: vlan(1011),
-      neighborLan: vlan(1020),
-      usaLan: vlan(1030),
-      controlPlane: vlan(1040),
-      wanCableBox: vlan(1100),
-      wanCableModem: vlan(1101),
-      wanWireless: vlan(1102),
+    context: {
+      chassis: { name: "ovn-test", ipv4: IPv4.parse("192.0.2.11") },
+      ifaces: {
+        homeLan: vlan(1010),
+        homeDmz: vlan(1011),
+        neighborLan: vlan(1020),
+        usaLan: vlan(1030),
+        controlPlane: vlan(1040),
+        wanCableBox: vlan(1100),
+        wanCableModem: vlan(1101),
+        wanWireless: vlan(1102),
+      },
+      // CI starts many hosts at once: pull through GCP's Docker Hub mirror.
+      // A private mirror adds
+      //   auth: { kind: "auth.basic", username: "<<user>>", password: "<<password>>" }
+      dockerMirrors: [{
+        kind: "dep.docker.mirror",
+        registry: "docker.io",
+        mirror: "https://mirror.gcr.io",
+      }],
     },
-    // CI starts many hosts at once: pull through GCP's Docker Hub mirror.
-    // A private mirror adds
-    //   auth: { kind: "auth.basic", username: "<<user>>", password: "<<password>>" }
-    dockerMirrors: [{
-      kind: "dep.docker.mirror",
-      registry: "docker.io",
-      mirror: "https://mirror.gcr.io",
-    }],
+    secrets: testSecrets(ctx),
   };
 }
 
-const CONTEXTS: Record<string, () => Context> = { prod, test };
+const CONTEXTS: Record<string, () => SiteContext> = {
+  prod,
+  test: () => test("test"),
+};
 
 // ── the one entry point ───────────────────────────────────────────────────
 
 /** Everything that is the site, for the context `ctx` (prod when unset). */
 export function getSecrets(ctx: string | undefined): Secrets {
   const name = ctx ?? "prod";
-  const context = CONTEXTS[name];
-  if (context === undefined) {
+  const entry = CONTEXTS[name];
+  if (entry === undefined) {
     throw new Error(
       `ctx "${name}": not one of ${Object.keys(CONTEXTS).join(", ")}`,
     );
   }
+  const { context, secrets } = entry();
   return {
-    ...context(),
+    ...context,
     names: { network: "example-site", platform: "example-platform" },
     // IPv6: a core is a /112 in the prefix's first /64 (`::<n>:0`), a LAN is
     // a /64 numbered in the 4th hextet (`0:0:0:<n>::`).
@@ -121,20 +180,17 @@ export function getSecrets(ctx: string | undefined): Secrets {
     },
     routes: {
       zerotier: ["10.0.0.0/8"],
-      // Tailscale's own ranges (CGNAT and its ULA): the defaults, not a site.
-      tailscale: ["100.64.0.0/10", "fd7a:115c:a1e0::/48"],
+      // Headscale's /16 and Tailscale's ULA prefix.
+      tailscale: ["100.64.0.0/16", "fd7a:115c:a1e0::/48"],
+      // NetBird's account /16 (inside 100.64.0.0/10) and ULA /64.
+      netbird: ["100.77.0.0/16", "fdd1:fd09:ac4d:b395::/64"],
     },
     dnsForwarders: ["9.9.9.9"],
-    zerotier: {
-      networkId: "<<zerotier-network-id>>",
-      identity: {
-        public: "<<zerotier-identity.public>>",
-        secret: "<<zerotier-identity.secret>>",
-      },
-    },
-    tailscale: { loginServer: "https://headscale.example.com" },
+    zerotier: secrets.zerotier,
+    tailscale: secrets.tailscale,
+    netbird: secrets.netbird,
     geoVpn: {
-      privateKey: "<<wireguard-private-key>>",
+      privateKey: secrets.geoVpnPrivateKey,
       address: "10.64.0.2/32,2001:db8:6464::2/128",
       peer: {
         publicKey: "<<wireguard-peer-public-key>>",

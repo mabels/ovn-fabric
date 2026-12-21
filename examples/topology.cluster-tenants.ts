@@ -3,7 +3,7 @@
 // carries:
 //
 //   - three wans: a cable box, a cable modem and a wireless link
-//   - tenant home: lan and dmz, reachable through ZeroTier and Tailscale
+//   - tenant home: lan and dmz, reachable through ZeroTier, Tailscale and NetBird
 //   - tenant neighbor: one lan, out through the wans
 //   - tenant usa: one lan, out only through a WireGuard VPN
 //   - a platform: the control plane with CoreDNS, reachable from home's dmz
@@ -129,7 +129,7 @@ export const network = defineNetwork(secrets.names.network, (net) => {
     active: false, // not built yet
   }));
 
-  // ── tenant home: lan, dmz, ZeroTier, Tailscale ─────────────────────────
+  // ── tenant home: lan, dmz, ZeroTier, Tailscale, NetBird ────────────────
   // → home-core, home-nat (the tenant is one routing domain; nothing to
   // declare).
   const home = net.tenant("home", (tenant) => ({
@@ -181,6 +181,22 @@ export const network = defineNetwork(secrets.names.network, (net) => {
           nat: transit(), // → home-svc-tailscale-nat
         },
         wans: [wanCableBox, wanWireless], // its encrypted traffic, via → home-nat-tailscale
+      }),
+      tenant.vpnGateway("netbird", {
+        // → home-vpn-netbird
+        kind: "netbird",
+        host: chassisSsh,
+        // managementUrl + hostname, and optionally the node profile
+        // (default.json, seeded when missing) and its setup key (a file of
+        // mode 600 in its state dir).
+        ...secrets.netbird,
+        routes: routesTo(secrets.routes.netbird), // into home-core
+        masq: ["ipv4", "ipv6"], // out of wt0, like zt0
+        svc: {
+          core: transit(), // → home-svc-netbird-core
+          nat: transit(), // → home-svc-netbird-nat
+        },
+        wans: [wanCableBox, wanWireless], // its encrypted traffic, via → home-nat-netbird
       }),
     ],
   }));

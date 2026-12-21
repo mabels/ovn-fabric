@@ -82,6 +82,7 @@ export interface Secrets extends Context {
   readonly routes: {
     readonly zerotier: readonly string[];
     readonly tailscale: readonly string[];
+    readonly netbird: readonly string[];
   };
   /** Where the platform's CoreDNS forwards to. */
   readonly dnsForwarders: readonly string[];
@@ -96,11 +97,34 @@ export interface Secrets extends Context {
     readonly loginServer: string;
     readonly authKey?: string;
     readonly state?: string;
+    readonly hostname?: string;
+  };
+  /** The NetBird management URL and node hostname home-vpn-netbird uses;
+   * optionally its setup key and node profile state (NetBird's default.json). */
+  readonly netbird: {
+    readonly managementUrl: string;
+    readonly hostname: string;
+    readonly setupKey?: string;
+    readonly state?: string;
   };
   /** usa-vpn-geo-vpn's WireGuard config, as the gateway takes it. */
   readonly geoVpn: WireguardInterfaceConfig;
   /** The platform's DNS zone and the ACME account's email. */
   readonly domain: { readonly zone: string; readonly acmeEmail: string };
+}
+
+/** The VPN gateway secrets: production and test each have their own. */
+export interface SiteSecrets {
+  readonly zerotier: Secrets["zerotier"];
+  readonly tailscale: Secrets["tailscale"];
+  readonly netbird: Secrets["netbird"];
+  readonly geoVpnPrivateKey: string;
+}
+
+/** A context plus the secrets that belong to it (CONTEXTS picks both). */
+export interface SiteContext {
+  readonly context: Context;
+  readonly secrets: SiteSecrets;
 }
 
 /** What a secrets file exports. */

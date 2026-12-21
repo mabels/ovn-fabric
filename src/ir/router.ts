@@ -260,7 +260,7 @@ function resolveIpv6RaConfigs(
     // check below stays meaningful (2026-09-08).
     if (
       service.kind === "wireguard" || service.kind === "zerotier" ||
-      service.kind === "tailscale"
+      service.kind === "tailscale" || service.kind === "netbird"
     ) {
       continue;
     }
