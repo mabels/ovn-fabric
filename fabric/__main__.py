@@ -16,6 +16,7 @@ python3 -m fabric ir-apply create < py.ir     # store from stdin, then apply
 python3 -m fabric ir-apply create --put py.ir # store from a file, then apply
 python3 -m fabric ir-apply delete sha256:…    # a stored IR, by hash or name
 python3 -m fabric ir-apply cloudinit --host H -o user-data < py.ir  # PEX + IR, no runtime asked
+python3 -m fabric secrets zerotier|tailscale|netbird CONTAINER  # node secrets as SiteSecrets JSON
 """
 
 from __future__ import annotations
@@ -40,6 +41,8 @@ from runtime.runtime import Runtime
 from runtime.transport import Closed, connect, dump_wire, wire_log
 
 from . import generated as g
+from .secrets import SecretsError
+from .secrets import extract as extract_secrets
 from .services import abstract_deps, apply, docker, docker_run, ir, sysdeps, version
 from .services import unit as unit_executor
 from .services.packages import MANAGERS
@@ -266,6 +269,17 @@ async def _ask(
 
 def _package_manager(args: argparse.Namespace) -> g.PackageManager | None:
     return g.PackageManager(args.package_manager) if args.package_manager else None
+
+
+async def _secrets(args: argparse.Namespace) -> int:
+    """Local: read a running tunnel container's secrets; no runtime asked."""
+    try:
+        data = await extract_secrets(args.kind, args.container)
+    except SecretsError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(data, indent=2))
+    return 0
 
 
 async def _version(args: argparse.Namespace) -> int:
@@ -891,6 +905,14 @@ def main() -> int:
     serve.set_defaults(run=_serve)
     version_cmd = commands.add_parser("version", help="ask the runtime's version")
     version_cmd.set_defaults(run=_version)
+    secrets_cmd = commands.add_parser(
+        "secrets",
+        help="extract a tunnel node's secrets from a running container "
+        "(SiteSecrets JSON: {zerotier|tailscale|netbird: {...}})",
+    )
+    secrets_cmd.add_argument("kind", choices=["zerotier", "tailscale", "netbird"])
+    secrets_cmd.add_argument("container", help="the running container's name or id")
+    secrets_cmd.set_defaults(run=_secrets)
     resolve = commands.add_parser("resolve", help="make system dependencies (packages) present")
     resolve.add_argument("deps", nargs="+", metavar="PACKAGE")
     resolve.add_argument(
@@ -1098,6 +1120,7 @@ def main() -> int:
     for command in (
         serve,
         version_cmd,
+        secrets_cmd,
         resolve,
         abstract,
         prepare,
@@ -1126,7 +1149,15 @@ def main() -> int:
         args.run = _ir_cloudinit  # local: asks no runtime
     # Only the deployed executable is a host's CLI (ADR 0012 §0); a PEX
     # elsewhere deploys, builds, or serves (the runtime itself).
-    if args.run not in (_deploy, _runtime_install, _runtime_list, _bundle, _serve, _ir_cloudinit):
+    if args.run not in (
+        _deploy,
+        _runtime_install,
+        _runtime_list,
+        _bundle,
+        _serve,
+        _ir_cloudinit,
+        _secrets,
+    ):
         refused = _refuse_not_deployed()
         if refused is not None:
             print(f"error: {refused}", file=sys.stderr)
