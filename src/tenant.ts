@@ -223,6 +223,17 @@ export interface VpnGatewaySpec {
   readonly authKey?: string;
   /** The node's tailscaled.state (see RouterEndpointService). */
   readonly state?: string;
+  readonly hostname?: string;
+  readonly advertiseRoutes?: readonly string[];
+  readonly advertiseExitNode?: boolean;
+  readonly tags?: readonly string[];
+  readonly acceptRoutes?: boolean;
+  readonly acceptDns?: boolean;
+  readonly advertiseConnector?: boolean;
+  readonly exitNode?: string;
+  readonly exitNodeAllowLanAccess?: boolean;
+  readonly snatSubnetRoutes?: boolean;
+  readonly ssh?: boolean;
   readonly upArgs?: readonly string[];
 }
 
@@ -330,6 +341,35 @@ export class Tenant {
               loginServer: spec.loginServer,
               ...(spec.authKey !== undefined ? { authKey: spec.authKey } : {}),
               ...(spec.state !== undefined ? { state: spec.state } : {}),
+              ...(spec.hostname !== undefined
+                ? { hostname: spec.hostname }
+                : {}),
+              ...(spec.advertiseRoutes !== undefined
+                ? { advertiseRoutes: spec.advertiseRoutes }
+                : {}),
+              ...(spec.advertiseExitNode !== undefined
+                ? { advertiseExitNode: spec.advertiseExitNode }
+                : {}),
+              ...(spec.tags !== undefined ? { tags: spec.tags } : {}),
+              ...(spec.acceptRoutes !== undefined
+                ? { acceptRoutes: spec.acceptRoutes }
+                : {}),
+              ...(spec.acceptDns !== undefined
+                ? { acceptDns: spec.acceptDns }
+                : {}),
+              ...(spec.advertiseConnector !== undefined
+                ? { advertiseConnector: spec.advertiseConnector }
+                : {}),
+              ...(spec.exitNode !== undefined
+                ? { exitNode: spec.exitNode }
+                : {}),
+              ...(spec.exitNodeAllowLanAccess !== undefined
+                ? { exitNodeAllowLanAccess: spec.exitNodeAllowLanAccess }
+                : {}),
+              ...(spec.snatSubnetRoutes !== undefined
+                ? { snatSubnetRoutes: spec.snatSubnetRoutes }
+                : {}),
+              ...(spec.ssh !== undefined ? { ssh: spec.ssh } : {}),
               ...(spec.upArgs ? { upArgs: spec.upArgs } : {}),
               ...(spec.masq ? { masq: spec.masq } : {}),
             }

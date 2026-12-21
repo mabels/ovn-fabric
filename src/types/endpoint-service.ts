@@ -187,7 +187,29 @@ export type RouterEndpointService =
      * only when the file is missing — tailscaled keeps it up to date —
      * so a lost state directory comes back as the same node. */
     readonly state?: string;
-    /** More `tailscale up` options, e.g. ["--advertise-routes=…"]. */
+    /** Node name at the control server (`--hostname`); default: router name. */
+    readonly hostname?: string;
+    /** Subnet routes to advertise to the tailnet (`--advertise-routes`). */
+    readonly advertiseRoutes?: readonly string[];
+    /** Offer this node as a tailnet internet exit node (`--advertise-exit-node`). */
+    readonly advertiseExitNode?: boolean;
+    /** ACL tags (`--advertise-tags`); `tag:` is added when omitted. */
+    readonly tags?: readonly string[];
+    /** Accept routes advertised by other tailnet nodes (`--accept-routes`, default true). */
+    readonly acceptRoutes?: boolean;
+    /** Accept tailnet DNS config (`--accept-dns`, default false). */
+    readonly acceptDns?: boolean;
+    /** Advertise this node as an app connector (`--advertise-connector`). */
+    readonly advertiseConnector?: boolean;
+    /** Use a tailnet exit node for this node's internet traffic (`--exit-node`). */
+    readonly exitNode?: string;
+    /** Keep local LAN access while using `exitNode` (`--exit-node-allow-lan-access`). */
+    readonly exitNodeAllowLanAccess?: boolean;
+    /** SNAT traffic to advertised subnet routes (`--snat-subnet-routes`, default false). */
+    readonly snatSubnetRoutes?: boolean;
+    /** Run Tailscale SSH server (`--ssh`). */
+    readonly ssh?: boolean;
+    /** Escape hatch for unmodeled `tailscale up` options, appended last. */
     readonly upArgs?: readonly string[];
     readonly masq?: readonly ("ipv4" | "ipv6")[];
     readonly routes?: readonly RouterEndpointRoute[];

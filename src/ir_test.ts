@@ -1330,6 +1330,9 @@ Deno.test("tunnelRouterEndpoint: tailscale is a docker app with its key as a 600
       "--auth-key=file:/var/lib/tailscale/authkey",
       "--netfilter-mode=off",
       "--hostname=router-ts", // the router's name at the control server
+      "--accept-dns=false",
+      "--accept-routes=true",
+      "--snat-subnet-routes=false",
       "--accept-routes",
       "--tun=tailscale0",
     ]
@@ -1341,6 +1344,48 @@ Deno.test("tunnelRouterEndpoint: tailscale is a docker app with its key as a 600
     routes: ["100.64.0.0/10", "fd7a:115c:a1e0::/48"],
   });
   assertEquals(app?.securityGroups?.length, 1);
+});
+
+Deno.test("tunnelRouterEndpoint: tailscale typed options map to up args", () => {
+  const right = tailscaleRight({
+    kind: "tailscale",
+    loginServer: "https://hs.example",
+    authKey: "k",
+    hostname: "custom",
+    advertiseRoutes: ["192.168.128.0/24", " fd00::/64 "],
+    advertiseExitNode: true,
+    tags: ["eng", "tag:montreal,ssh"],
+    acceptRoutes: false,
+    acceptDns: true,
+    advertiseConnector: true,
+    exitNode: "auto:any",
+    exitNodeAllowLanAccess: true,
+    snatSubnetRoutes: true,
+    ssh: true,
+    upArgs: ["--advertise-connector=false"],
+  });
+  const app = right.apps?.find((a) => a.kind === "docker");
+  const dockerfile = app?.build?.dockerfile ?? "";
+  for (
+    const part of [
+      "--hostname=custom",
+      "--accept-dns=true",
+      "--accept-routes=false",
+      "--snat-subnet-routes=true",
+      "--advertise-routes=192.168.128.0/24,fd00::/64",
+      "--advertise-exit-node",
+      "--advertise-connector",
+      "--advertise-tags=tag:eng,tag:montreal,tag:ssh",
+      "--exit-node=auto:any",
+      "--exit-node-allow-lan-access",
+      "--ssh",
+      // upArgs stays the escape hatch, appended last.
+      "--advertise-connector=false",
+    ]
+  ) {
+    assertEquals(dockerfile.includes(part), true, part);
+  }
+  assertEquals(dockerfile.includes("--hostname=router-ts"), false);
 });
 
 Deno.test("tunnelRouterEndpoint: a tailscale container may make its tun device, nothing more", () => {
