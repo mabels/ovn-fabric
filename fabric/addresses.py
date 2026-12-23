@@ -30,6 +30,7 @@ from typing import Any
 
 from ip_address import IPAddress
 
+from ladops.netns import NETNS_PREFIX
 from protocol import generated as pt
 
 FAMILIES = ("ipv4", "ipv6")
@@ -488,11 +489,11 @@ def live_view(
             for value in raw.get("networks") or []:
                 hold(net_id, str(value), owner, node_id)
         elif kind == "addr":
-            # A workload NIC: its container's netns (`ovn-fabric-<service>`,
+            # A workload NIC: its container's netns (`ofab-ovn-fabric-<service>`,
             # also seen as `docker:…`), its link the NIC's name — owned by
             # `kernel.app.container:<service>|nic:<nic>` (src/ir.ts).
             netns = str(raw.get("netnsRef", "")).removeprefix("netns:")
-            container = netns.removeprefix("docker:")
+            container = netns.removeprefix("docker:").removeprefix(NETNS_PREFIX)
             if not container.startswith("ovn-fabric-"):
                 continue
             nic = str(raw.get("linkRef", "")).rpartition("|")[2]

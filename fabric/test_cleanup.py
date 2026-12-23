@@ -121,6 +121,89 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class SupervisedCleanupTest(unittest.TestCase):
+    NODES: dict[str, dict[str, Any]] = {
+        "addr:ns|o200|192.168.20.20/24": {
+            "id": "addr:ns|o200|192.168.20.20/24",
+            "kind": "addr",
+            "netnsRef": "netns:ns",
+            "linkRef": "link:ns|o200",
+            "family": "ipv4",
+            "address": "192.168.20.20",
+            "prefixlen": 24,
+        },
+        "addr:ns|o200|192.168.20.42/24": {
+            "id": "addr:ns|o200|192.168.20.42/24",
+            "kind": "addr",
+            "netnsRef": "netns:ns",
+            "linkRef": "link:ns|o200",
+            "family": "ipv4",
+            "address": "192.168.20.42",
+            "prefixlen": 24,
+            "dynamic": True,
+        },
+        "route:ns|ipv4|main|0.0.0.0/0|o200|192.168.20.1|None": {
+            "id": "route:ns|ipv4|main|0.0.0.0/0|o200|192.168.20.1|None",
+            "kind": "route",
+            "netnsRef": "netns:ns",
+            "family": "ipv4",
+            "prefix": "0.0.0.0/0",
+            "devRef": "link:ns|o200",
+            "via": "192.168.20.1",
+            "table": "main",
+            "protocol": "boot",
+        },
+        "route:ns|ipv4|main|10.9.0.0/16|o200|None|None": {
+            "id": "route:ns|ipv4|main|10.9.0.0/16|o200|None|None",
+            "kind": "route",
+            "netnsRef": "netns:ns",
+            "family": "ipv4",
+            "prefix": "10.9.0.0/16",
+            "devRef": "link:ns|o200",
+            "table": "main",
+            "protocol": "4",
+        },
+        "addr:ns|eth1|10.0.0.2/24": {
+            "id": "addr:ns|eth1|10.0.0.2/24",
+            "kind": "addr",
+            "netnsRef": "netns:ns",
+            "linkRef": "link:ns|eth1",
+            "family": "ipv4",
+            "address": "10.0.0.2",
+            "prefixlen": 24,
+        },
+    }
+
+    def test_is_dynamic_marks_dhcp_and_slaac_state(self) -> None:
+        nodes = self.NODES
+        self.assertFalse(cleanup.is_dynamic(nodes["addr:ns|o200|192.168.20.20/24"]))
+        self.assertTrue(cleanup.is_dynamic(nodes["addr:ns|o200|192.168.20.42/24"]))
+        self.assertTrue(
+            cleanup.is_dynamic(nodes["route:ns|ipv4|main|0.0.0.0/0|o200|192.168.20.1|None"])
+        )
+        self.assertFalse(cleanup.is_dynamic(nodes["route:ns|ipv4|main|10.9.0.0/16|o200|None|None"]))
+
+    def test_candidates_on_a_supervised_interface_family_keep_dynamic_and_desired(self) -> None:
+        nodes = self.NODES
+        matches = cleanup.on_iface("ns", "o200", "ipv4")
+        only = lambda n: not cleanup.is_dynamic(n) and matches(n)  # noqa: E731
+        left = cleanup.candidates(
+            nodes,
+            {"addr:ns|o200|192.168.20.20/24"},  # desired: keep
+            only=only,
+            kinds={"addr", "route"},
+        )
+        self.assertEqual(
+            [n["id"] for n in left],
+            ["route:ns|ipv4|main|10.9.0.0/16|o200|None|None"],
+        )
+        # other interfaces are untouched
+        self.assertEqual(
+            {n["id"] for n in cleanup.candidates(nodes, set(), kinds={"addr", "route"})},
+            set(nodes),
+        )
+
+
 class NeverCleanedTest(unittest.TestCase):
     def test_a_container_is_no_leftover(self) -> None:
         from .cleanup import leftovers

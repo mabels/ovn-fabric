@@ -94,7 +94,7 @@ export type RouterEndpointService =
   | {
     readonly kind: "kernel.app.docker";
     /** The image to run, e.g. "ubuntu". OPTIONAL — defaults to the
-     * router name (`ovn-fabric-<router>`) at resolve time (2026-08-31). */
+     * router name (`ofab-<router>`) at resolve time (2026-08-31). */
     readonly image?: string;
     /** Optional: build the image on first use if missing — `from` is the
      * base image (determines apk vs apt), `packages` the ones installed
@@ -199,7 +199,7 @@ export type RouterEndpointService =
     readonly advertiseExitNode?: boolean;
     /** ACL tags (`--advertise-tags`); `tag:` is added when omitted. */
     readonly tags?: readonly string[];
-    /** Accept routes advertised by other tailnet nodes (`--accept-routes`, default true). */
+    /** Accept routes advertised by other tailnet nodes (`--accept-routes`, default false). */
     readonly acceptRoutes?: boolean;
     /** Accept tailnet DNS config (`--accept-dns`, default false). */
     readonly acceptDns?: boolean;

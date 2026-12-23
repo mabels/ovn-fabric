@@ -37,6 +37,11 @@ import type { EndpointService } from "./service.ts";
 export interface HostInterface {
   readonly host: Host;
   readonly iface: InterfaceKind;
+  /** Kernel-router WAN sides whose addressing includes a dynamic manager
+   * (`dhcp`/`slaac`): the deployer may clean preexisting static state on
+   * this interface/family before starting that manager. Derived by the WAN
+   * builder, not authored directly. */
+  readonly supervised?: boolean;
 }
 
 /** The INPUT (topology-definition) half of the endpoint identity

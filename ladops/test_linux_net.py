@@ -68,9 +68,9 @@ def _fake_run_ip_json(
         return FAKE_LINK
     if args == ["addr", "show"]:
         return FAKE_ADDR
-    if args == ["-4", "route", "show", "table", "all"]:
+    if args == ["-d", "-4", "route", "show", "table", "all"]:
         return FAKE_ROUTE4
-    if args == ["-6", "route", "show", "table", "all"]:
+    if args == ["-d", "-6", "route", "show", "table", "all"]:
         return FAKE_ROUTE6
     raise AssertionError(f"unexpected ip invocation: {args}")
 
@@ -183,7 +183,18 @@ class WriteTest(unittest.TestCase):
         with mock.patch.object(mod, "run_in_netns") as run:
             mod.add_route("default", "veth-krn-0", "10.99.0.1", "ns-uplink-voda-avm")
         run.assert_called_once_with(
-            ["ip", "route", "add", "default", "dev", "veth-krn-0", "via", "10.99.0.1"],
+            [
+                "ip",
+                "route",
+                "add",
+                "default",
+                "dev",
+                "veth-krn-0",
+                "via",
+                "10.99.0.1",
+                "proto",
+                "4",
+            ],
             "ns-uplink-voda-avm",
         )
 
@@ -194,7 +205,9 @@ class WriteTest(unittest.TestCase):
         # passed through as one.
         with mock.patch.object(mod, "run_in_netns") as run:
             mod.add_route("fe80::/64", "ens19", "ens19", None)
-        run.assert_called_once_with(["ip", "route", "add", "fe80::/64", "dev", "ens19"], None)
+        run.assert_called_once_with(
+            ["ip", "route", "add", "fe80::/64", "dev", "ens19", "proto", "4"], None
+        )
 
     def test_delete_route_builds_the_real_ip_command(self) -> None:
         with mock.patch.object(mod, "run_in_netns") as run:

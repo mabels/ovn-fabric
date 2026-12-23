@@ -288,11 +288,21 @@ export interface Host {
 
 /** What the runtime's reconcile leaves alone on a host: the host's own
  * interfaces — e.g. `["host", "lo"]` for the management NIC and the
- * loopback (in every netns) — with what is on them (addresses, routes).
- * Interfaces of docker, OVS and OVN, and the physical parents the
- * topology names (a VLAN's parent), are known without being listed. */
+ * loopback (in every netns) — with what is on them (addresses, routes),
+ * and whole namespaces by name pattern — e.g. `["^cni-"]` for another
+ * supervisor's namespaces with everything inside them. Interfaces of
+ * docker, OVS and OVN, and the physical parents the topology names (a
+ * VLAN's parent), are known without being listed. */
 export interface HostReconcile {
   readonly hostInterfaces?: readonly string[];
+  /** Regular expressions matched against namespace names; a matching
+   * namespace and everything in it is left alone. */
+  readonly netns?: readonly string[];
+  /** Regular expressions matched against iptables/nft table, chain and
+   * target names; matching rules are left alone. Default: rules of
+   * Kubernetes (`^KUBE`), Docker (`^DOCKER`), Flannel (`^FLANNEL`) and CNI
+   * (`^CNI`). */
+  readonly iptables?: readonly string[];
 }
 
 /** A host of the network: where its parts run. */

@@ -1,16 +1,17 @@
 #!/bin/sh
 # Deploy to a host, over ssh: install (or update) the runtime there, then
-# run a fabric command on it — by default `ir-apply create`, the IR on stdin.
+# run a fabric command on it — by default `ir-apply run`, the IR on stdin.
 #
-#   scripts/fabric-deploy.sh root@192.168.128.31 < py.ir                    # ir-apply create
-#   scripts/fabric-deploy.sh root@192.168.128.31 --port 2202 ir-apply create < py.ir
+#   scripts/fabric-deploy.sh root@192.168.128.31 < py.ir                    # ir-apply run
+#   scripts/fabric-deploy.sh root@192.168.128.31 ir-apply create < py.ir   # only create
+#   scripts/fabric-deploy.sh root@192.168.128.31 --port 2202 ir-apply run < py.ir
 #   scripts/fabric-deploy.sh root@192.168.128.31 ir-apply delete < py.ir    # rewind it
-#   scripts/fabric-deploy.sh root@192.168.128.31 ir-apply create --dry-run < py.ir
+#   scripts/fabric-deploy.sh root@192.168.128.31 ir-apply run --dry-run < py.ir
 #   deno run -A src/cli.ts generate-ir … | scripts/fabric-deploy.sh root@192.168.128.31
 set -eu
 
 if [ $# -lt 1 ]; then
-  echo "usage: $0 user@host [--port N] [fabric command …] < ir.json   (default: ir-apply create)" >&2
+  echo "usage: $0 user@host [--port N] [fabric command …] < ir.json   (default: ir-apply run)" >&2
   exit 2
 fi
 TARGET=$1
@@ -32,7 +33,7 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-[ $# -gt 0 ] || set -- ir-apply create
+[ $# -gt 0 ] || set -- ir-apply run
 DIR=$(dirname "$0")
 
 # The installation must not read stdin: it is the IR.

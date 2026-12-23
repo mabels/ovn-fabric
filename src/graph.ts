@@ -189,16 +189,16 @@ function describeApp(app: KernelApp): { name: string; notes: string[] } {
   }
 }
 
-/** The namespace a kernel router lives in: a container's, when a docker app
- * without an address owns its interfaces (fabric/emit.py's
- * _owning_app), else its own `ns-<name>`. */
+/** The namespace a kernel router lives in: a container's (ours are
+ * `ofab-`-prefixed), when a docker app without an address owns its
+ * interfaces (fabric/emit.py's _owning_app), else its own `ofab-<name>`. */
 function netnsName(kr: KernelRouter): string {
   for (const app of [...(kr.left.apps ?? []), ...(kr.right.apps ?? [])]) {
     if (app.kind === "docker" && !app.ip) {
-      return app.name ?? `${kr.name}-docker`;
+      return `ofab-${app.name ?? `${kr.name}-docker`}`;
     }
   }
-  return `ns-${kr.name}`;
+  return `ofab-${kr.name}`;
 }
 
 // The graph shows addresses as the IR has them (ADR 0011): a pinned one by

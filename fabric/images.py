@@ -2,7 +2,7 @@
 `python3 -m fabric docker-prepare`:
 
     python3 -m fabric.images py.ir --host net-test-hh-b
-    [{"image": "busybox"}, {"image": "ovn-fabric-…", "dockerfile": "FROM …"}]
+    [{"image": "busybox"}, {"image": "ofab-…", "dockerfile": "FROM …"}]
 
 Each entry is built from its Dockerfile when the IR declares a `build`,
 else pulled. This lives on ovn-fabric's side: the runtime never

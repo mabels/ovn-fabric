@@ -38,6 +38,7 @@ class Decide(enum.Enum):
     docker_image = "docker.image"
     docker_pull = "docker.pull"
     docker_exec = "docker.exec"
+    dhclient = "dhclient"
 
 
 # -- the plan: the decide spec of a typed primitive --------------------------
@@ -75,6 +76,12 @@ def _docker_exec(primitive: Any) -> g.StepDecide:
     return g.DockerExecDecide(kind="docker.exec", container=primitive.container)
 
 
+def _dhclient(primitive: Any) -> g.StepDecide:
+    return g.DhclientDecide(
+        kind="dhclient", netns=primitive.netns, dev=primitive.dev, pid=primitive.pid_path
+    )
+
+
 SPECS: dict[Decide, Callable[[Any], g.StepDecide]] = {
     Decide.always: _always,
     Decide.wireguard: _wireguard,
@@ -82,6 +89,7 @@ SPECS: dict[Decide, Callable[[Any], g.StepDecide]] = {
     Decide.docker_image: _docker_image,
     Decide.docker_pull: _docker_pull,
     Decide.docker_exec: _docker_exec,
+    Decide.dhclient: _dhclient,
 }
 
 
@@ -205,6 +213,42 @@ async def _decide_docker_exec(
     return Decision.skip if len(processes) > 1 else Decision.apply
 
 
+_DHCLIENT_RUNNING = (
+    'pid=$(cat "$1" 2>/dev/null) || exit 0; '
+    '[ -n "$pid" ] || exit 0; '
+    'kill -0 "$pid" 2>/dev/null || exit 0; '
+    '[ "$(readlink "/proc/$pid/ns/net" 2>/dev/null)" = '
+    '"$(readlink /proc/self/ns/net)" ] || exit 0; '
+    'cmd=$(tr "\\0" " " < "/proc/$pid/cmdline" 2>/dev/null) || exit 0; '
+    'case "$cmd" in *dhclient*" $2"*) printf running ;; esac'
+)
+
+
+async def _decide_dhclient(
+    spec: g.DhclientDecide, decided: Decided, lc: LifecycleController
+) -> Decision:
+    """Running when its pid file names a live dhclient in this netns on this
+    interface: skip. Otherwise apply (starts it, writing that pid file)."""
+    del decided
+    running = await lc.capture_cmd(
+        f"dhclient {spec.dev} (running?)",
+        [
+            "ip",
+            "netns",
+            "exec",
+            spec.netns,
+            "sh",
+            "-c",
+            _DHCLIENT_RUNNING,
+            "sh",
+            spec.pid,
+            spec.dev,
+        ],
+        optional=True,
+    )
+    return Decision.skip if running.strip() == "running" else Decision.apply
+
+
 DECIDERS: dict[str, Decider] = {
     "always": _decide_always,
     "wireguard": _decide_wireguard,
@@ -212,6 +256,7 @@ DECIDERS: dict[str, Decider] = {
     "docker.pull": _decide_docker_pull,
     "docker.container": _decide_docker_container,
     "docker.exec": _decide_docker_exec,
+    "dhclient": _decide_dhclient,
 }
 
 

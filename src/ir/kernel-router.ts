@@ -225,6 +225,7 @@ export function kernelRouterSideToIR(
   // still survives the leg being recreated.
   const ifaces = router[side].ifaces?.map((hi) => {
     const iface = hi.iface;
+    const supervision = hi.supervised === true ? { supervised: true } : {};
     // An AF_XDP port is owned by OVS's userspace datapath; a kernel
     // router's netns cannot take it. Same for a VLAN riding one.
     if (iface.kind === "xdp") {
@@ -242,11 +243,18 @@ export function kernelRouterSideToIR(
             `physical parent`,
         );
       }
-      return { host: hi.host.name, iface: { ...iface, vlanParent } };
+      return {
+        host: hi.host.name,
+        ...supervision,
+        iface: { ...iface, vlanParent },
+      };
     }
-    if (iface.kind !== "veth") return { host: hi.host.name, iface };
+    if (iface.kind !== "veth") {
+      return { host: hi.host.name, ...supervision, iface };
+    }
     return {
       host: hi.host.name,
+      ...supervision,
       iface: {
         ...iface,
         shortName: vethShortId(iface.ifaceName),

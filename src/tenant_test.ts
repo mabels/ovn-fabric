@@ -18,6 +18,7 @@ function network() {
     const avm = net.wan("avm", () => ({
       host,
       iface: vlan(2280),
+      addressing: "static",
       ipaddrs: [IPv4.parse("192.168.132.93/24")],
       routes: [{
         dst: IPv4.parse("0.0.0.0/0"),
@@ -171,6 +172,7 @@ Deno.test("tenant: leaves through its first active wan", () => {
     const avm = net.wan("avm", () => ({
       host,
       iface: vlan(2280),
+      addressing: "static",
       ipaddrs: [IPv4.parse("192.168.132.93/24")],
       routes: [{
         dst: IPv4.parse("0.0.0.0/0"),
@@ -198,6 +200,107 @@ Deno.test("tenant: leaves through its first active wan", () => {
     routes(toIR(net), "neighbor-nat")["0.0.0.0/0"],
     "internet-wan-avm",
   );
+});
+
+Deno.test("wan: dhcp is a kernel netns with dhclient and defaults via its svc cable", () => {
+  const net = defineNetwork("test-net", (net) => {
+    const host = net.localHost({ name: "chassis-1" });
+    net.internet({ core: { ipv4: IPv4.parse("172.21.0.0/24") } });
+    const wan = net.wan("wan", () => ({
+      host,
+      iface: {
+        kind: "vlan",
+        vlanParent: { kind: "physical", name: "eth0" },
+        vlanId: 1200,
+      },
+      addressing: "dhcp",
+      svc: transitNetwork(
+        IPv4.parse("10.12.80.1/28"),
+        IPv6.parse("fd00::10:12:80:1/124"),
+      ),
+    }));
+    return { hosts: [host], wans: [wan] };
+  });
+  const nodes = toIR(net);
+  const right = nodes["kernelrouter:internet-wan-wan|side:right"];
+  assertEquals(right?.kind, "kernel.router");
+  if (right?.kind !== "kernel.router") throw new Error("no right side");
+  assertEquals(right.data.apps, [{
+    kind: "dhcp-client",
+    style: "dhclient",
+  }]);
+  assertEquals(right.data.routes ?? [], []);
+  const host = nodes["host:chassis-1"];
+  if (host?.kind !== "infra.host") throw new Error("no host");
+  assertEquals(host.data.abstractDependencies?.includes("dhclient"), true);
+  const wanRoutes = routes(nodes, "internet-wan-wan");
+  assertEquals(wanRoutes["0.0.0.0/0"] !== undefined, true);
+  assertEquals(wanRoutes["::/0"] !== undefined, true);
+});
+
+Deno.test("wan: omitting addressing defaults to dhcp v4 + slaac v6", () => {
+  const net = defineNetwork("test-net", (net) => {
+    const host = net.localHost({ name: "chassis-1" });
+    net.internet({ core: { ipv4: IPv4.parse("172.21.0.0/24") } });
+    const wan = net.wan("wan", () => ({
+      host,
+      iface: { kind: "physical", name: "o200" },
+      svc: transitNetwork(
+        IPv4.parse("10.12.80.1/28"),
+        IPv6.parse("fd00::10:12:80:1/124"),
+      ),
+    }));
+    return { hosts: [host], wans: [wan] };
+  });
+  const nodes = toIR(net);
+  const right = nodes["kernelrouter:internet-wan-wan|side:right"];
+  if (right?.kind !== "kernel.router") throw new Error("no right side");
+  assertEquals(right.data.apps, [{
+    kind: "dhcp-client",
+    style: "dhclient",
+  }]);
+  assertEquals(
+    (right.data.ifaces ?? []).map((i) => i.supervised),
+    [true],
+  );
+  const wanRoutes = routes(nodes, "internet-wan-wan");
+  assertEquals(wanRoutes["0.0.0.0/0"] !== undefined, true);
+  assertEquals(wanRoutes["::/0"] !== undefined, true);
+});
+
+Deno.test("wan: per-family addressing mixes dhcp/slaac with static addresses", () => {
+  const net = defineNetwork("test-net", (net) => {
+    const host = net.localHost({ name: "chassis-1" });
+    net.internet({ core: { ipv4: IPv4.parse("172.21.0.0/24") } });
+    const wan = net.wan("wan", () => ({
+      host,
+      iface: {
+        kind: "vlan",
+        vlanParent: { kind: "physical", name: "eth0" },
+        vlanId: 1200,
+      },
+      addressing: {
+        ipv4: ["dhcp", IPv4.parse("192.168.20.20/24")],
+        ipv6: ["slaac", IPv6.parse("2600:70ff:b3c0:4451::20/64")],
+      },
+      svc: transitNetwork(
+        IPv4.parse("10.12.80.1/28"),
+        IPv6.parse("fd00::10:12:80:1/124"),
+      ),
+    }));
+    return { hosts: [host], wans: [wan] };
+  });
+  const nodes = toIR(net);
+  const right = nodes["kernelrouter:internet-wan-wan|side:right"];
+  if (right?.kind !== "kernel.router") throw new Error("no right side");
+  assertEquals(right.data.apps, [{
+    kind: "dhcp-client",
+    style: "dhclient",
+  }]);
+  assertEquals((right.data.ipaddrs ?? []).length, 2);
+  const wanRoutes = routes(nodes, "internet-wan-wan");
+  assertEquals(wanRoutes["0.0.0.0/0"] !== undefined, true);
+  assertEquals(wanRoutes["::/0"] !== undefined, true);
 });
 
 Deno.test("tenant: no route leads into another tenant or onto internet-core", () => {

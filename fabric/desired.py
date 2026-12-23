@@ -147,6 +147,8 @@ def compare(desired: dict[str, dict[str, Any]], observed: dict[str, dict[str, An
     volatile.add("iptables.rule.legacyArgs")  # how iptables-legacy deletes it
     # A route's table is in its id already (the system says "1000", a footprint 1000).
     volatile.add("route.table")
+    # Who installed a route (static, boot/dhcp, kernel) is the host's business.
+    volatile.add("route.protocol")
     out = Comparison()
     for node_id in sorted(set(desired) | set(observed)):
         want, have = desired.get(node_id), observed.get(node_id)

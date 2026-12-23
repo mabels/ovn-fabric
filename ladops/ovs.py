@@ -152,17 +152,15 @@ def remove_external_id(key: str) -> None:
 
 # ── bridges + ports (real-world binding for ovn.ls collision domains —
 # fabric/emit.py's per-host script) ─────────────────────────
-# Both adds FAIL if the object already exists: the create pass is a
-# desired-state pass, not a silent merge.
-# "make it so" (README's idempotency guarantee), and an existing bridge/
-# port is the expected state on every run after the first — without the
-# flag `ovs-vsctl add-br` aborts the whole pass (confirmed live
-# 2026-09-19). del-br/del-port use --if-exists and cascade, same
-# reasoning as ladops.ovn.ls_del_argv.
+# Both adds are --may-exist: an existing bridge/port is the expected
+# state on every create/run after the first, and without the flag
+# `ovs-vsctl add-br` aborts the whole pass (confirmed live 2026-09-19).
+# del-br/del-port use --if-exists and cascade, same reasoning as
+# ladops.ovn.ls_del_argv.
 
 
 def add_br_argv(bridge: str) -> list[str]:
-    return [*_VSCTL, "add-br", bridge]
+    return [*_VSCTL, "--may-exist", "add-br", bridge]
 
 
 def del_br_argv(bridge: str) -> list[str]:

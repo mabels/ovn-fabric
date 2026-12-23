@@ -71,8 +71,11 @@ locale. It's harmless. The deploy scripts unset `LC_ALL` themselves.
 
 ## Looking at the live state
 
+`ofab` is the official short form of ovn-fabric; the namespaces and generated
+images it creates carry that prefix.
+
 ```sh
-ip netns list                       # kernel routers' namespaces (ns-…)
+ip netns list                       # kernel routers' namespaces (ofab-…)
 ip -br link                         # VLANs, veths, bridges
 ovs-vsctl show                      # OVS bridges and ports
 ovn-nbctl show; ovn-sbctl show      # logical topology and chassis (on the central)

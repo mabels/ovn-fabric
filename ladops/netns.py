@@ -36,6 +36,14 @@ from . import JsonObject
 
 GLOBAL_NETNS = "*global*"
 
+# Host-visible names of the namespaces ovn-fabric creates (kernel routers
+# and container netns links) all share this prefix.
+NETNS_PREFIX = "ofab-"
+
+
+def netns_name(name: str) -> str:
+    return f"{NETNS_PREFIX}{name}"
+
 
 def list_netns() -> list[str]:
     # Real output is one namespace per line, e.g. "ns-uplink-voda-avm

@@ -150,8 +150,13 @@ export const IpfixData = type({
   "cacheMaxFlows?": "number",
 });
 // The host's own interfaces the reconcile leaves alone, with what is on
-// them (types.ts HostReconcile) — the loopback always among them.
-export const HostReconcile = type({ hostInterfaces: "string[]" });
+// them (types.ts HostReconcile) — the loopback always among them — and
+// namespace-name patterns whose namespaces (and contents) it leaves alone.
+export const HostReconcile = type({
+  hostInterfaces: "string[]",
+  "netns?": "string[]",
+  "iptables?": "string[]",
+});
 export const InfraHostData = type({
   connectAddress: "string",
   "ovnRole?": "'central'|'chassis'",
@@ -299,6 +304,9 @@ export const KernelIface = KernelIfaceVlan.or(KernelIfacePhysical).or(
 export const KernelRouterInterface = type({
   host: "string",
   iface: KernelIface,
+  // Set by the WAN builder when this interface's addressing includes
+  // `dhcp`/`slaac`: a dynamic manager owns it; pre-clean static state.
+  "supervised?": "boolean",
 });
 export const OvnLsKey = type({ name: "string" });
 export const OvnLsData = type({

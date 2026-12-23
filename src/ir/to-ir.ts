@@ -237,6 +237,7 @@ export function toIR(network: NetworkDefinition): Record<string, IRNode> {
       }, host);
       return {
         host: entry.host,
+        ...(entry.supervised === true ? { supervised: true } : {}),
         iface: {
           kind: "veth" as const,
           ifaceName: `veth-krn-${shortId}`,

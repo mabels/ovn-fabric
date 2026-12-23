@@ -29,7 +29,7 @@ def _docker_dockerfile(build: pt.DockerBuild) -> str:
 
 def _emit_app_image(app: pt.DockerApp, container: str, host: HostPrimitive, emit: Emitter) -> None:
     """A router app's image, as a unit of its own (kind `image`)."""
-    image = app.image or f"ovn-fabric-{container}"
+    image = app.image or f"ofab-{container}"
     dockerfile = _docker_dockerfile(app.build) if app.build else None
     _emit_image(
         host,
@@ -79,7 +79,7 @@ def _image_jobs(host_id: str, nodes: list[pt.Model]) -> list[dict[str, Any]]:
             for app in side_node.data.apps or []:
                 if app.kind == "docker":
                     container = app.name or f"{owner.key.name}-docker"
-                    add(app.image or f"ovn-fabric-{container}", app.build)
+                    add(app.image or f"ofab-{container}", app.build)
     for node in nodes:
         if node.kind == "kernel.app.container" and node.data.host == host_id:
             add(node.data.image, node.data.build)

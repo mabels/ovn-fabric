@@ -108,17 +108,39 @@ export class Internet {
 
 // ── wans ──────────────────────────────────────────────────────────────────
 
+/** Per-family WAN addressing: each entry is either a static address or the
+ * keyword for that family (`"dhcp"` for IPv4, `"slaac"` for IPv6). Several
+ * entries coexist — `["dhcp", IPv4.parse("192.168.20.20/24")]` runs dhclient
+ * and also keeps the static address on the leg. */
+export type WanV4Addressing = readonly (IPv4 | "dhcp")[];
+export type WanV6Addressing = readonly (IPv6 | "slaac")[];
+export interface WanFamilyAddressing {
+  readonly ipv4?: WanV4Addressing;
+  readonly ipv6?: WanV6Addressing;
+}
+export type WanAddressing = "static" | "dhcp" | WanFamilyAddressing;
+
 export interface WanSpec {
   readonly host: Host;
   readonly iface: InterfaceKind;
-  /** `static` (default): a kernel netns with `ipaddrs` and `routes` on the
-   * interface, masquerading. `dhcp`: not modelled yet — an OVN router on
-   * the interface's cable, as today. */
-  readonly addressing?: "static" | "dhcp";
+  /** Default when omitted (`{ ipv4: ["dhcp"], ipv6: ["slaac"] }`):
+   * IPv4 via dhclient, IPv6 via SLAAC/RA. `static`: a kernel netns with
+   * `ipaddrs` and `routes` on the interface. Or per-family addressing:
+   * `{ ipv4: ["dhcp", addr], ipv6: ["slaac"] }` — a family omitted from
+   * the object uses the same default (`["dhcp"]` / `["slaac"]`), an empty
+   * array disables it. All families masquerade unless `masq` is given. */
+  readonly addressing?: WanAddressing;
+  /** Static addresses on the WAN interface (`"static"` only). */
   readonly ipaddrs?: readonly AddrLike[];
+  /** Static routes in the WAN netns (`"static"` only, or extra routes with
+   * per-family addressing; dynamic families derive their defaults from
+   * DHCP/RA and the svc transit). */
   readonly routes?: readonly RouterEndpointRoute[];
-  /** The cable between its OVN side and its netns (`static` only). */
+  /** The cable between its OVN side and its netns (required for an active
+   * `static` or `dhcp` wan). */
   readonly svc?: TransitNetwork;
+  /** Families to masquerade out the WAN (default: both). */
+  readonly masq?: readonly ("ipv4" | "ipv6")[];
   /** Whether tenants may leave through it (default true). A tenant uses
    * the first active wan of its list; an inactive one is still built. */
   readonly active?: boolean;
@@ -149,7 +171,39 @@ export class Wan {
     const routerName = `internet-wan-${name}`;
     const domain = ctx.routingDomain(routerName);
     const coreLeg = { l2Segment: internet.core, ipaddrs: this.coreAddrs };
-    if (spec.addressing === "dhcp") {
+    const masq = spec.masq ?? ["ipv4", "ipv6"];
+    const masqServices = [
+      ...(masq.includes("ipv4") ? [{ kind: "kernel.ipv4.masq" as const }] : []),
+      ...(masq.includes("ipv6") ? [{ kind: "kernel.ipv6.masq" as const }] : []),
+    ];
+    if (spec.addressing === "static") {
+      if (spec.svc === undefined) {
+        throw new Error(`wan "${name}": a static wan needs its svc cable`);
+      }
+      const svc = spec.svc;
+      this.router = ctx.defineOvnRouter(routerName, (router) => ({
+        routingDomains: [domain],
+        endpoints: [
+          router.kernelRouterEndpoint({
+            host: spec.host,
+            transit: svc,
+            transitName: `internet-svc-${name}-core`,
+            ipaddrs: [...(spec.ipaddrs ?? [])],
+            ifaces: [{ host: spec.host, iface: spec.iface }],
+            routes: [...(spec.routes ?? [])],
+            services: masqServices,
+          }),
+          router.ovnRouterEndpoint(coreLeg),
+        ],
+      }));
+      return;
+    }
+    if (spec.addressing === "dhcp" && spec.svc === undefined) {
+      if (this.active) {
+        throw new Error(`wan "${name}": a dhcp wan needs its svc cable`);
+      }
+      // An inactive wan that has no svc cable yet: keep the old
+      // placeholder OVN router (not used for egress).
       this.router = ctx.defineOvnRouter(routerName, (router) => ({
         routingDomains: [domain],
         endpoints: [
@@ -165,27 +219,77 @@ export class Wan {
       }));
       return;
     }
+    const perFamily: WanFamilyAddressing = typeof spec.addressing === "object"
+      ? spec.addressing
+      : {};
+    const v4Static: AddrLike[] = [];
+    let v4Dhcp = false;
+    for (const entry of perFamily.ipv4 ?? ["dhcp"]) {
+      if (entry === "dhcp") v4Dhcp = true;
+      else v4Static.push(entry);
+    }
+    const v6Static: AddrLike[] = [];
+    let v6Slaac = false;
+    for (const entry of perFamily.ipv6 ?? ["slaac"]) {
+      if (entry === "slaac") v6Slaac = true;
+      else v6Static.push(entry);
+    }
+    if (v4Static.length + v6Static.length === 0 && !v4Dhcp && !v6Slaac) {
+      throw new Error(`wan "${name}": addressing has nothing to configure`);
+    }
     if (spec.svc === undefined) {
-      throw new Error(`wan "${name}": a static wan needs its svc cable`);
+      throw new Error(`wan "${name}": a wan needs its svc cable`);
     }
     const svc = spec.svc;
-    this.router = ctx.defineOvnRouter(routerName, (router) => ({
-      routingDomains: [domain],
-      endpoints: [
-        router.kernelRouterEndpoint({
+    const staticAddrs = [...v4Static, ...v6Static];
+    const supervised = v4Dhcp || v6Slaac;
+    this.router = ctx.defineOvnRouter(routerName, (router) => {
+      const kernelEndpoint = router.kernelRouterEndpoint({
+        host: spec.host,
+        transit: svc,
+        transitName: `internet-svc-${name}-core`,
+        ipaddrs: staticAddrs,
+        ifaces: [{
           host: spec.host,
-          transit: svc,
-          transitName: `internet-svc-${name}-core`,
-          ipaddrs: [...(spec.ipaddrs ?? [])],
-          ifaces: [{ host: spec.host, iface: spec.iface }],
-          routes: [...(spec.routes ?? [])],
-          services: [{ kind: "kernel.ipv4.masq" }, {
-            kind: "kernel.ipv6.masq",
-          }],
-        }),
-        router.ovnRouterEndpoint(coreLeg),
-      ],
-    }));
+          iface: spec.iface,
+          ...(supervised ? { supervised: true } : {}),
+        }],
+        ...(spec.routes && spec.routes.length > 0
+          ? { routes: [...spec.routes] }
+          : {}),
+        services: [
+          ...(v4Dhcp
+            ? [{
+              kind: "kernel.app.dhcp-client" as const,
+              style: "dhclient" as const,
+            }]
+            : []),
+          ...masqServices,
+        ],
+      });
+      const ovnRoutes: RouterEndpointRoute[] = [
+        ...(kernelEndpoint.routes ?? []),
+      ];
+      const dstKey = (dst: RouterEndpointRoute["dst"]) =>
+        dst instanceof IpNet ? dst.toString() : dst.to_string();
+      const seen = new Set(ovnRoutes.map((r) => dstKey(r.dst)));
+      const addDefault = (dst: IPv4 | IPv6, via: Addr | undefined) => {
+        if (via === undefined || seen.has(dstKey(dst))) return;
+        ovnRoutes.push({ dst, via });
+        seen.add(dstKey(dst));
+      };
+      if (v4Dhcp) addDefault(IPv4.parse("0.0.0.0/0"), svc.right.ipv4);
+      if (v6Slaac) addDefault(IPv6.parse("::/0"), svc.right.ipv6);
+      return {
+        routingDomains: [domain],
+        endpoints: [
+          ovnRoutes.length > 0
+            ? { ...kernelEndpoint, routes: ovnRoutes }
+            : kernelEndpoint,
+          router.ovnRouterEndpoint(coreLeg),
+        ],
+      };
+    });
   }
 
   /** The default routes of a NAT gateway leaving through this wan. */

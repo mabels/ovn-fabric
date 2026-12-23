@@ -89,6 +89,30 @@ class HydrateInfraHostTest(unittest.TestCase):
         self.assertIsNone(node.data.encapIp)
         self.assertIsNone(node.data.ipfix)
 
+    def test_reconcile_netns_patterns_hydrate(self) -> None:
+        raw = {
+            **RAW_INFRA_HOST,
+            "data": {
+                **RAW_INFRA_HOST["data"],
+                "reconcile": {"hostInterfaces": ["lo"], "netns": ["^cni-"]},
+            },
+        }
+        node = mod.hydrate_node(raw)
+        self.assertEqual(node.data.reconcile.netns, ["^cni-"])
+        self.assertIsNone(mod.hydrate_node(RAW_INFRA_HOST).data.reconcile.netns)
+
+    def test_reconcile_iptables_patterns_hydrate(self) -> None:
+        raw = {
+            **RAW_INFRA_HOST,
+            "data": {
+                **RAW_INFRA_HOST["data"],
+                "reconcile": {"hostInterfaces": ["lo"], "iptables": ["^KUBE"]},
+            },
+        }
+        node = mod.hydrate_node(raw)
+        self.assertEqual(node.data.reconcile.iptables, ["^KUBE"])
+        self.assertIsNone(mod.hydrate_node(RAW_INFRA_HOST).data.reconcile.iptables)
+
     def test_ipfix_hydrates_to_the_typed_dataclass(self) -> None:
         # Flow export (2026-10-10): WHERE to export, host-level. Only
         # `targets` is required; the tunables stay None when omitted.

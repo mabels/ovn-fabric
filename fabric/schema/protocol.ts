@@ -509,9 +509,19 @@ export const DockerExecDecide = type({
   /** Applied when this container was applied or replaced in the unit. */
   container: "string",
 });
+export const DhclientDecide = type({
+  kind: "'dhclient'",
+  netns: "string",
+  dev: "string",
+  /** The pid file dhclient writes; matched with the process's netns and
+   * command line to tell whether it is running. */
+  pid: "string",
+});
 export const StepDecide = AlwaysDecide.or(WireguardDecide).or(
   DockerContainerDecide,
-).or(DockerImageDecide).or(DockerPullDecide).or(DockerExecDecide);
+).or(DockerImageDecide).or(DockerPullDecide).or(DockerExecDecide).or(
+  DhclientDecide,
+);
 
 export const PrimitiveStep = type({
   kind: "'Primitive'",

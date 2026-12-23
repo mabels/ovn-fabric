@@ -128,6 +128,8 @@ class RoutePrimitive(CommandPrimitive):
             argv += ["metric", f"{self.metric:g}"]
         if self.table is not None:
             argv += ["table", str(self.table)]
+        if verb == "add":
+            argv += ["proto", "4"]
         return _prefix(self.netns, argv)
 
     def as_primitive(self) -> Primitive:
@@ -349,8 +351,17 @@ class DhclientPrimitive(CommandPrimitive):
     def ref(self) -> str:
         return f"dhclient:{self.netns}|{self.dev}"
 
+    @property
+    def pid_path(self) -> str:
+        """Our dhclient's pid file, beside its lease file (`…leases` →
+        `….pid`) — what makes the running process checkable safely."""
+        return self.lease.removesuffix(".leases") + ".pid"
+
     def as_primitive(self) -> Primitive:
-        dhclient = ("/usr/sbin/dhclient", "-lf", self.lease)
+        dhclient = ("/usr/sbin/dhclient", "-pf", self.pid_path, "-lf", self.lease)
+        start = " ".join(
+            shlex.quote(arg) for arg in _prefix(self.netns, (*dhclient, "-d", self.dev))
+        )
         return Primitive(
             key=self.ref,
             nodes=(
@@ -361,13 +372,14 @@ class DhclientPrimitive(CommandPrimitive):
                         "netnsRef": f"netns:{self.netns}",
                         "linkRef": f"link:{self.netns}|{self.dev}",
                         "lease": self.lease,
+                        "pid": self.pid_path,
                     },
                 ),
             ),
             create_cmds=(
                 Command(
                     f"{self.host}:dhclient {self.dev}",
-                    _prefix(self.netns, (*dhclient, "-d", self.dev)),
+                    ("sh", "-c", f"{start} >/dev/null 2>&1 &"),
                 ),
             ),
             delete_cmds=(
@@ -1032,7 +1044,21 @@ class NetnsLinkPrimitive(CommandPrimitive):
         elif self.kind != "physical":
             raise ValueError(f"unsupported link kind {self.kind!r}")
 
-        if self.kind != "physical":
+        if self.kind == "physical":
+            dev = shlex.quote(self.name)
+            netns = shlex.quote(self.netns)
+            create.append(
+                Command(
+                    f"{self.host}:link {self.name} (move)",
+                    (
+                        "sh",
+                        "-c",
+                        f"if ip link show dev {dev} >/dev/null 2>&1; then"
+                        f" ip link set dev {dev} netns {netns}; fi",
+                    ),
+                )
+            )
+        else:
             create.append(
                 Command(
                     f"{self.host}:link {self.name} (move)",
@@ -1071,30 +1097,49 @@ class NetnsLinkPrimitive(CommandPrimitive):
             )
         )
         delete: list[Command] = []
-        if self.kind == "veth" and self.bridge is not None and self.root_leg is not None:
+        if self.kind == "physical":
             delete.append(
                 Command(
-                    f"{self.host}:veth {self.root_leg} (port delete)",
-                    tuple(ovs_ops.del_port_argv(self.bridge, self.root_leg)),
+                    f"{self.host}:link {self.name} (move back)",
+                    _prefix(
+                        self.netns,
+                        ("ip", "link", "set", self.name, "netns", "1"),
+                    ),
+                    optional=True,
                 )
             )
-        delete.append(
-            Command(
-                (
-                    f"{self.host}:veth {self.root_leg} (delete)"
-                    if self.kind == "veth"
-                    else f"{self.host}:link {self.name} (delete)"
-                ),
-                (
-                    tuple(linux_net_ops.delete_link_argv(self.root_leg or self.name))
-                    if self.kind == "veth"
-                    else _prefix(
-                        self.netns,
-                        linux_net_ops.delete_link_argv(self.name),
-                    )
-                ),
+            delete.append(
+                Command(
+                    f"{self.host}:link {self.name} (up)",
+                    tuple(linux_net_ops.set_link_up_argv(self.name)),
+                    optional=True,
+                )
             )
-        )
+        else:
+            if self.kind == "veth" and self.bridge is not None and self.root_leg is not None:
+                delete.append(
+                    Command(
+                        f"{self.host}:veth {self.root_leg} (port delete)",
+                        tuple(ovs_ops.del_port_argv(self.bridge, self.root_leg)),
+                    )
+                )
+            delete.append(
+                Command(
+                    (
+                        f"{self.host}:veth {self.root_leg} (delete)"
+                        if self.kind == "veth"
+                        else f"{self.host}:link {self.name} (delete)"
+                    ),
+                    (
+                        tuple(linux_net_ops.delete_link_argv(self.root_leg or self.name))
+                        if self.kind == "veth"
+                        else _prefix(
+                            self.netns,
+                            linux_net_ops.delete_link_argv(self.name),
+                        )
+                    ),
+                )
+            )
         return Primitive(
             key=self.ref,
             nodes=tuple(nodes),

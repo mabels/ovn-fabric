@@ -225,7 +225,7 @@ class ExecuteTest(unittest.TestCase):
                     res = (await _exec(client, _unit(capture, link), CREATE))[-1].body
             self.assertEqual(res.state, FAILED)
             self.assertIn("container rt-test-exited is not running", res.message)
-            self.assertFalse(Path("/var/run/netns/rt-test-exited").exists())
+            self.assertFalse(Path("/var/run/netns/ofab-rt-test-exited").exists())
 
         asyncio.run(run())
 
@@ -413,6 +413,55 @@ class WireguardDeciderTest(unittest.TestCase):
         self.assertEqual(self._decide("", ""), decide.Decision.apply)
         self.assertEqual(self._decide("wg0", "abc  /etc/wg0.conf"), decide.Decision.skip)
         self.assertEqual(self._decide("wg1 wg0", "def  /etc/wg0.conf"), decide.Decision.replace)
+
+
+class DhclientDeciderTest(unittest.TestCase):
+    spec = g.DhclientDecide(
+        kind="dhclient",
+        netns="ofab-internet-wan-wan",
+        dev="o200",
+        pid="/var/lib/dhcp/dhclient.internet-wan-wan.pid",
+    )
+
+    def _decide(self, running: str) -> tuple[decide.Decision, list[Any]]:
+        seen: list[Any] = []
+
+        class Probe:
+            async def capture_cmd(self, label: str, argv: Any, **kw: Any) -> str:
+                seen.extend(argv)
+                return running
+
+        decision = asyncio.run(
+            decide.decide(self.spec, decide.Decided(), Probe())  # type: ignore[arg-type]
+        )
+        return decision, seen
+
+    def test_a_live_dhclient_skips_a_dead_one_applies(self) -> None:
+        decision, seen = self._decide("running\n")
+        self.assertEqual(decision, decide.Decision.skip)
+        self.assertIn("/var/lib/dhcp/dhclient.internet-wan-wan.pid", seen)
+        self.assertIn("o200", seen)
+        self.assertEqual(self._decide("")[0], decide.Decision.apply)
+
+    def test_the_spec_carries_the_pid_file_and_create_starts_in_background(self) -> None:
+        primitive = (
+            HostPrimitive("h")
+            .netns("ns-router")
+            .dhclient("o200", "/var/lib/dhcp/dhclient.r.leases")
+        )
+        step = to_step(primitive, decide.spec(decide.Decide.dhclient, primitive))
+        assert step.kind == "Primitive" and step.decide is not None
+        self.assertEqual(step.decide.pid, "/var/lib/dhcp/dhclient.r.pid")  # type: ignore[union-attr]
+        prim = primitive.as_primitive()
+        start = prim.create_cmds[0].argv
+        self.assertEqual(start[:2], ("sh", "-c"))
+        self.assertIn("-pf /var/lib/dhcp/dhclient.r.pid", start[2])
+        self.assertIn("-d o200", start[2])
+        self.assertTrue(start[2].endswith("&"))
+        release = prim.delete_cmds[0].argv
+        self.assertIn("-pf", release)
+        self.assertIn("/var/lib/dhcp/dhclient.r.pid", release)
+        self.assertIn("-r", release)
 
 
 class _Probe:

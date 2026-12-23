@@ -11,6 +11,7 @@ from fabric.decide import Decide
 from fabric.primitives.host import HostPrimitive, NetnsPrimitive
 from ladops import linux_net as linux_net_ops
 from ladops import netns as netns_ops
+from ladops.netns import netns_name
 from protocol import KernelApp
 from protocol import generated as pt
 
@@ -132,7 +133,11 @@ def _emit_kernel_app_rules(
                 lease = f"/var/lib/dhcp/dhclient.{router}.leases"
                 app_unit = emit.unit("kernel app", f"dhcp-client (dhclient) on {dev} in {netns}")
                 app_unit.ovn(host.make_dir(posixpath.dirname(lease)))  # the lease's directory
-                app_unit.ovn(host.netns(netns).dhclient(dev, lease), parent=netns_var)
+                app_unit.ovn(
+                    host.netns(netns).dhclient(dev, lease),
+                    parent=netns_var,
+                    decide=Decide.dhclient,
+                )
             else:
                 emit.comment(
                     f'# unsupported dhcp-client style "{app.style}" on {dev} in {netns} — '
@@ -169,7 +174,7 @@ def _emit_kernel_app_rules(
             container_ip = ctx.addrs.one(app.ip)
             router_ip = ctx.addrs.one(app.routerIp)
             gateway = router_ip.split("/")[0]
-            image = app.image or f"ovn-fabric-{container}"
+            image = app.image or f"ofab-{container}"
             app_unit.helper(
                 "_docker_veth_up",
                 container,
@@ -324,10 +329,18 @@ def _emit_kernel_router_owner(
     if owning is None:
         kernel_netns = host.netns(netns)
         netns_unit.ovn(kernel_netns, bind=netns_var)
+        # New interfaces in this netns inherit accept_ra=2 before any WAN
+        # link is moved in, so their first link-up sends an RS/accepts the
+        # upstream RA even though forwarding is on.
+        netns_unit.ovn(
+            kernel_netns.set_sysctl_file("/proc/sys/net/ipv6/conf/default/accept_ra", "2"),
+            parent=netns_var,
+            decide=Decide.always,
+        )
     else:
         docker = _start_owning_container(owning[0], owning[1], host, netns_unit)
-        netns = owning[1]
         kernel_netns = docker.get_netns()
+        netns = netns_name(owning[1])
         netns_unit.ovn(kernel_netns, bind=netns_var)
         # A sysctl is set every run: no undo, the same value again.
         for key in ("net.ipv4.ip_forward", "net.ipv6.conf.all.forwarding"):
@@ -390,7 +403,14 @@ def _emit_kernel_router_owner(
                     parent=netns_var,
                 )
             elif iface.kind == "physical":
-                side_unit.ovn(kernel_netns.add_link(dev, "physical"), parent=netns_var)
+                # Not learned by RawIR (no footprint for physical iff it is
+                # in another netns); always run — the primitive's move is
+                # conditional in the root ns and up is idempotent.
+                side_unit.ovn(
+                    kernel_netns.add_link(dev, "physical"),
+                    parent=netns_var,
+                    decide=Decide.always,
+                )
         else:
             side_unit.ovn(kernel_netns.add_link(dev, "dummy"), parent=netns_var)
         # A kernel router's REAL-WORLD side (right) learns its IPv6 via
@@ -404,9 +424,13 @@ def _emit_kernel_router_owner(
         # iface name (`eth0.2280`) can't be a sysctl key component
         # ("cannot stat .../eth0/2280/accept_ra").
         if side_node.key.side == pt.Side.right:
+            # Always set: otherwise a decider-driven side can skip its
+            # `follows` sysctl step and leave accept_ra at the inherited
+            # value (RA is then ignored while forwarding is on).
             side_unit.ovn(
                 kernel_netns.set_sysctl_file(f"/proc/sys/net/ipv6/conf/{dev}/accept_ra", "2"),
                 parent=netns_var,
+                decide=Decide.always,
             )
         # The side's static addressing + security-group (masq) rules,
         # applied inside the netns — SAME code as the dhcpcd-in-docker

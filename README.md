@@ -20,6 +20,12 @@ regeneratable artifact.
 (getting started, the topology DSL, the API reference, deploying, host
 requirements, troubleshooting, architecture).
 
+**`ofab`** is the official short form of **ovn-fabric** — the runtime
+prefixes the namespaces and generated Docker images it creates with
+`ofab-` (for example `ofab-<router>`, `ofab-<router>-tailscale`).
+
+## Install
+
 ## Install
 
 **Via npx** (no local Deno install required — the official
@@ -247,7 +253,7 @@ so the line above works from a checkout too, as
 
 `scripts/fabric-deploy.sh` does both steps over ssh: it
 deploys the runtime to the host, then runs a `fabric` command there with the
-IR on stdin:
+IR on stdin (default: `ir-apply run`):
 
 ```sh
 deno run -A src/cli.ts generate-ir topology.ts \

@@ -55,7 +55,7 @@ export type KernelApp =
      * the topology. */
     readonly securityEnable?: readonly AppSecurityEnable[];
     /** The image to run — resolved by buildKernelRouterEndpoint from the
-     * service's optional `image`, defaulting to `ovn-fabric-<router>` when
+     * service's optional `image`, defaulting to `ofab-<router>` when
      * omitted (2026-08-31). */
     readonly image: string;
     /** Optional: build the image on first use if missing (packages

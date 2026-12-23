@@ -36,7 +36,7 @@ def _start_owning_container(
 ) -> DockerPrimitive:
     """Its image, state and container, up to its named netns: the router's
     interfaces are made right there (the same way as a workload's NICs)."""
-    image = app.image or f"ovn-fabric-{container}"
+    image = app.image or f"ofab-{container}"
     volumes = [
         {"host": volume.host, "container": volume.container} for volume in (app.volumes or [])
     ]

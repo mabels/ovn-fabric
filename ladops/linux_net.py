@@ -211,9 +211,9 @@ def list_routes(netns: str | None, family: str, pid: int | None = None) -> list[
     # router's `ip route show`/`ip -6 route show`), so string-sniffing
     # silently mislabels every v6 default route as v4.
     args = (
-        ["-6", "route", "show", "table", "all"]
+        ["-d", "-6", "route", "show", "table", "all"]
         if family == "-6"
-        else ["-4", "route", "show", "table", "all"]
+        else ["-d", "-4", "route", "show", "table", "all"]
     )
     out = []
     for r in _run_ip_json(args, netns, pid):
@@ -251,6 +251,10 @@ def add_route_argv(
         # default-egress preference (lower wins). Connected routes are more
         # specific, so they always win regardless (2026-09-19).
         args += ["metric", str(int(metric))]
+    # Mark routes we add as static (4) so they stay ours: the default
+    # protocol is "boot", which is also what dhclients use for their
+    # dynamic routes (ownership treats boot/dhcp as the kernel's).
+    args += ["proto", "4"]
     return args
 
 

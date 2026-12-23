@@ -377,6 +377,12 @@ class LifecycleTest(unittest.TestCase):
 
 
 class SymlinkNetnsTest(unittest.TestCase):
+    def test_the_link_gets_our_ofab_namespace_name(self) -> None:
+        self.assertEqual(
+            SymlinkNetnsOperation("c", 1).path,
+            Path("/var/run/netns/ofab-c"),
+        )
+
     def test_a_link_to_a_process_that_is_gone_is_made_anew(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             old = Path(tmp) / "c"

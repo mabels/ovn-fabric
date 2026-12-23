@@ -137,6 +137,136 @@ async def _background(client: Peer, res: g.IrApplyRes) -> g.IrApplyRes:
     return final.body
 
 
+class PrecleanTest(unittest.TestCase):
+    NS = "ofab-internet-wan-wan"
+
+    def _nodes(self) -> list[Any]:
+        from protocol import generated as pt
+
+        return [
+            pt.KernelRouterNode(
+                id="kernelrouter:internet-wan-wan|side:right",
+                kind="kernel.router",
+                key=pt.KernelRouterKey(name="internet-wan-wan", side=pt.Side.right),
+                data=pt.KernelRouterData(
+                    host="host:anger-core",
+                    ifaces=[
+                        pt.KernelRouterInterface(
+                            host="anger-core",
+                            iface=pt.KernelIfacePhysical(kind="physical", name="o200"),
+                            supervised=True,
+                        )
+                    ],
+                ),
+            )
+        ]
+
+    def test_supervised_wan_removes_static_leftovers_per_family_and_keeps_dynamic(self) -> None:
+        ns = self.NS
+        live: dict[str, dict[str, Any]] = {
+            f"addr:{ns}|o200|192.168.20.20/24": {
+                "id": f"addr:{ns}|o200|192.168.20.20/24",
+                "kind": "addr",
+                "owner": "ovn-fabric",
+                "netnsRef": f"netns:{ns}",
+                "linkRef": f"link:{ns}|o200",
+                "family": "ipv4",
+                "address": "192.168.20.20",
+                "prefixlen": 24,
+            },
+            f"addr:{ns}|o200|192.168.20.42/24": {
+                "id": f"addr:{ns}|o200|192.168.20.42/24",
+                "kind": "addr",
+                "owner": "ovn-fabric",
+                "netnsRef": f"netns:{ns}",
+                "linkRef": f"link:{ns}|o200",
+                "family": "ipv4",
+                "address": "192.168.20.42",
+                "prefixlen": 24,
+                "dynamic": True,
+            },
+            f"route:{ns}|ipv4|main|0.0.0.0/0|o200|192.168.20.1|None": {
+                "id": f"route:{ns}|ipv4|main|0.0.0.0/0|o200|192.168.20.1|None",
+                "kind": "route",
+                "owner": "ovn-fabric",
+                "netnsRef": f"netns:{ns}",
+                "family": "ipv4",
+                "prefix": "0.0.0.0/0",
+                "devRef": f"link:{ns}|o200",
+                "via": "192.168.20.1",
+                "table": "main",
+                "protocol": "boot",
+            },
+            f"route:{ns}|ipv4|main|10.0.0.0/8|o200|None|None": {
+                "id": f"route:{ns}|ipv4|main|10.0.0.0/8|o200|None|None",
+                "kind": "route",
+                "owner": "ovn-fabric",
+                "netnsRef": f"netns:{ns}",
+                "family": "ipv4",
+                "prefix": "10.0.0.0/8",
+                "devRef": f"link:{ns}|o200",
+                "table": "main",
+                "protocol": "4",
+            },
+            f"route:{ns}|ipv6|main|2001:db8::/32|o200|None|None": {
+                "id": f"route:{ns}|ipv6|main|2001:db8::/32|o200|None|None",
+                "kind": "route",
+                "owner": "ovn-fabric",
+                "netnsRef": f"netns:{ns}",
+                "family": "ipv6",
+                "prefix": "2001:db8::/32",
+                "devRef": f"link:{ns}|o200",
+                "table": "main",
+                "protocol": "4",
+            },
+        }
+        removed: list[tuple[str, list[str]]] = []
+
+        async def fake_remove(
+            call: Any, req: Any, host: str, name: str, pre: list[Any]
+        ) -> g.ApplyUnit:
+            removed.append((name, [n["id"] for n in pre]))
+            return g.ApplyUnit(name=name, state=DONE)
+
+        class Call:
+            async def log(self, *args: Any, **kw: Any) -> None:
+                pass
+
+        a = Apply(cast(Any, lambda: None), "anger-core")
+        with mock.patch.object(a, "_remove", new=fake_remove):
+            out = asyncio.run(
+                a._preclean(
+                    cast(Any, Call()),
+                    _apply("run"),
+                    "anger-core",
+                    live,
+                    [],
+                    self._nodes(),
+                )
+            )
+        self.assertEqual(len(out), 2)
+        self.assertEqual(
+            removed,
+            [
+                (
+                    "cleanup: supervised o200 (ipv4)",
+                    [
+                        f"route:{ns}|ipv4|main|10.0.0.0/8|o200|None|None",
+                        f"addr:{ns}|o200|192.168.20.20/24",
+                    ],
+                ),
+                (
+                    "cleanup: supervised o200 (ipv6)",
+                    [f"route:{ns}|ipv6|main|2001:db8::/32|o200|None|None"],
+                ),
+            ],
+        )
+        # removed nodes leave the first look; dynamic state stays
+        self.assertNotIn(f"addr:{ns}|o200|192.168.20.20/24", live)
+        self.assertIn(f"addr:{ns}|o200|192.168.20.42/24", live)
+        self.assertIn(f"route:{ns}|ipv4|main|0.0.0.0/0|o200|192.168.20.1|None", live)
+
+
 class BackgroundTest(unittest.TestCase):
     """The job a create leaves behind (ADR 0012 §3–§5)."""
 

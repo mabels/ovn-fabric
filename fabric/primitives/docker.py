@@ -5,6 +5,8 @@ import hashlib
 import json
 from collections.abc import Sequence
 
+from ladops.netns import netns_name
+
 from ..lifecycle import (
     Command,
     CommandPrimitive,
@@ -159,7 +161,7 @@ class DockerPrimitive(CommandPrimitive):
         """The container's netns, owned by Docker. Use it for
         `add_addr`/`add_route`/`add_rule`; it never creates or deletes
         the namespace itself."""
-        return NetnsPrimitive(host=self.host, name=self.name, owned=False)
+        return NetnsPrimitive(host=self.host, name=netns_name(self.name), owned=False)
 
     def exec_detached(self, argv: Sequence[str]) -> DockerExecPrimitive:
         """Start `argv` inside the running container (`docker exec -d`)."""
@@ -209,7 +211,7 @@ class DockerPrimitive(CommandPrimitive):
                         "image": self.image,
                         "command": list(self.command),
                         "state": "running",
-                        "netnsRef": f"netns:{self.name}",
+                        "netnsRef": f"netns:{netns_name(self.name)}",
                     },
                 ),
             ),

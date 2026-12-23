@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, ClassVar, Protocol
 
+from ladops.netns import netns_name
+
 from .context import DEFAULT_ROOT, Ctx
 
 SNAPSHOT_DIR = "snapshots"
@@ -390,8 +392,8 @@ SETTLE = 0.5
 
 @dataclasses.dataclass(frozen=True)
 class SymlinkNetnsOperation:
-    """`/var/run/netns/<container>` -> `/proc/<pid>/ns/net`, of the process
-    running now — so safe to run again."""
+    """`/var/run/netns/ofab-<container>` -> `/proc/<pid>/ns/net`, of the
+    process running now — so safe to run again."""
 
     # Its kind as a unit step (fabric/units.py; the schema's `kind`).
     step_kind: ClassVar[str] = "SymlinkNetns"
@@ -401,7 +403,7 @@ class SymlinkNetnsOperation:
 
     @property
     def path(self) -> Path:
-        return Path("/var/run/netns") / self.container
+        return Path("/var/run/netns") / netns_name(self.container)
 
     async def create(self, lc: LifecycleController) -> None:
         # The container must be running: an exited one has PID 0 (or a PID

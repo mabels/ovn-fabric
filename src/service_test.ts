@@ -11,13 +11,13 @@ Deno.test("defineService: nothing special unless it may do more", () => {
 
 Deno.test("dockerAppOf: a router's container from its Service, TUN included", () => {
   const service = defineService("home-vpn-tailscale", {
-    image: "ovn-fabric-home-vpn-tailscale-tailscale",
+    image: "ofab-home-vpn-tailscale",
     cmd: ["/usr/local/bin/tailscale-up"],
     build: { from: "ubuntu:24.04", dockerfile: "FROM ubuntu:24.04" },
     securityEnable: ["TUN"],
   });
   assertEquals(dockerAppOf(service), {
-    image: "ovn-fabric-home-vpn-tailscale-tailscale",
+    image: "ofab-home-vpn-tailscale",
     cmd: ["/usr/local/bin/tailscale-up"],
     build: { from: "ubuntu:24.04", dockerfile: "FROM ubuntu:24.04" },
     securityEnable: ["TUN"],

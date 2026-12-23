@@ -73,7 +73,7 @@ class OvsPrimitiveTest(unittest.TestCase):
             lc.graph.validate()
 
             argv = [command[1] for command in job.commands]
-            self.assertIn(("ovs-vsctl", "add-br", "br-home"), argv)
+            self.assertIn(("ovs-vsctl", "--may-exist", "add-br", "br-home"), argv)
             self.assertIn(
                 (
                     "ip",

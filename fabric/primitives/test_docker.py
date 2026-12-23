@@ -67,7 +67,8 @@ class DockerPrimitiveTest(unittest.TestCase):
 
             self.assertIn("docker.container:ovn-fabric-dns", lc.graph.nodes)
             node = lc.graph.nodes["docker.container:ovn-fabric-dns"]
-            self.assertEqual(node["netnsRef"], "netns:ovn-fabric-dns")
+            self.assertEqual(node["netnsRef"], "netns:ofab-ovn-fabric-dns")
+            self.assertEqual(docker.get_netns().name, "ofab-ovn-fabric-dns")
             self.assertFalse(docker.get_netns().owned)
 
             argv = [command[1] for command in job.commands]

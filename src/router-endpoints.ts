@@ -367,7 +367,7 @@ export function buildKernelRouterEndpoint(
         // structurally, never a TS flag, 2026-08-31).
         apps.push({
           kind: "docker",
-          image: `ovn-fabric-${routerName}`,
+          image: `ofab-${routerName}`,
           name: `${routerName}-dhcpcd`,
           cmd: ["/sbin/dhcpcd"],
           // It configures the router's interfaces itself: nothing else.
@@ -404,7 +404,7 @@ export function buildKernelRouterEndpoint(
       apps.push({
         kind: "docker",
         // `image` is optional — defaults to the router name (2026-08-31).
-        image: s.image ?? `ovn-fabric-${routerName}`,
+        image: s.image ?? `ofab-${routerName}`,
         ...(s.build ? { build: s.build } : {}),
         name: s.name ? `${routerName}-${s.name}` : `${routerName}-docker`,
         ...(cmd && cmd.length > 0 ? { cmd } : {}),

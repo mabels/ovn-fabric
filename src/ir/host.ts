@@ -146,12 +146,19 @@ export function hostToIR(
           cacheMaxFlows: ipfix.cacheMaxFlows,
         }
         : undefined,
-      // The host's own interfaces the reconcile leaves alone — the
-      // loopback always (every netns has one), then the topology's.
+      // The host's own interfaces and namespaces the reconcile leaves
+      // alone — the loopback always (every netns has one), then the
+      // topology's.
       reconcile: {
         hostInterfaces: [
           ...new Set(["lo", ...(host.reconcile?.hostInterfaces ?? [])]),
         ],
+        ...(host.reconcile?.netns && host.reconcile.netns.length > 0
+          ? { netns: [...host.reconcile.netns] }
+          : {}),
+        ...(host.reconcile?.iptables !== undefined
+          ? { iptables: [...host.reconcile.iptables] }
+          : {}),
       },
     },
   };

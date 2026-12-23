@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ladops.netns import netns_name
 from protocol import generated as pt
 
 from .emitter import _BINDABLE_IFACE_KINDS, Iface
@@ -132,7 +133,7 @@ def _group_router_ports(nodes: list[pt.Model]) -> dict[str, list[pt.OvnLrpNode]]
 
 
 def _netns_name(name: str) -> str:
-    return f"ns-{name}"
+    return netns_name(name)
 
 
 def _dummy_name(side: pt.Side) -> str:

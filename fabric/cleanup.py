@@ -14,6 +14,7 @@ from typing import Any
 
 from ladops import ovn as ovn_ops
 from ladops import ovs as ovs_ops
+from raw_reconciler.owners import DYNAMIC_ROUTE_PROTOCOLS
 
 from . import generated as g
 
@@ -169,6 +170,54 @@ _ORDER = {kind: index for index, kind in enumerate(CREATE_ORDER)}
 NEVER_CLEANED = ("docker.container",)
 
 
+def is_dynamic(node: Node) -> bool:
+    """True for an address/route a dynamic manager (DHCP, SLAAC, kernel)
+    owns: an address with `dynamic`, or a route with a dynamic protocol."""
+    if node.get("kind") == "addr":
+        return bool(node.get("dynamic"))
+    if node.get("kind") == "route":
+        return str(node.get("protocol") or "") in DYNAMIC_ROUTE_PROTOCOLS
+    return False
+
+
+def on_iface(netns: str, iface: str, family: str) -> Callable[[Node], bool]:
+    """Match an addr/route on `iface` in `netns`/`family`."""
+
+    def matches(node: Node) -> bool:
+        if node.get("kind") not in ("addr", "route"):
+            return False
+        if node.get("family") != family:
+            return False
+        if str(node.get("netnsRef", "")).removeprefix("netns:") != netns:
+            return False
+        ref = node.get("linkRef") if node["kind"] == "addr" else node.get("devRef")
+        return isinstance(ref, str) and _dev(ref) == iface
+
+    return matches
+
+
+def candidates(
+    nodes: Mapping[str, Node],
+    fulfilled: set[str],
+    wanted_containers: Collection[str] | None = None,
+    *,
+    only: Callable[[Node], bool] | None = None,
+    kinds: Collection[str] | None = None,
+) -> list[Node]:
+    """The nodes not fulfilled, matching `only`/`kinds`, in removal_order."""
+    return removal_order(
+        node
+        for node_id, node in nodes.items()
+        if node_id not in fulfilled
+        and (kinds is None or node["kind"] in kinds)
+        and (only is None or only(node))
+        and (
+            node["kind"] not in NEVER_CLEANED
+            or (wanted_containers is not None and node_id not in wanted_containers)
+        )
+    )
+
+
 def leftovers(
     nodes: Mapping[str, Node],
     fulfilled: set[str],
@@ -178,15 +227,7 @@ def leftovers(
     leftover only when `wanted_containers` (the `docker.container:<name>`
     ids the plan's steps start) is given and does not name it — its router
     or workload left the IR. Without it, containers are never leftovers."""
-    return removal_order(
-        node
-        for node_id, node in nodes.items()
-        if node_id not in fulfilled
-        and (
-            node["kind"] not in NEVER_CLEANED
-            or (wanted_containers is not None and node_id not in wanted_containers)
-        )
-    )
+    return candidates(nodes, fulfilled, wanted_containers)
 
 
 def wanted_containers(steps: Iterable[object]) -> set[str]:

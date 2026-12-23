@@ -42,6 +42,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from ladops.netns import netns_name
 from protocol import generated as pt
 from protocol.hydrate import hydrate_nodes
 from raw_reconciler.natural_key import all_keys
@@ -944,10 +945,15 @@ class Apply:
             raise ProtocolError("bad-ir", str(exc)) from None
         host_node = next(n for n in nodes if isinstance(n, pt.InfraHostNode) and n.key.host == host)
         _mark_host(live, host_node, operations)
+        released: list[g.ApplyUnit] = []
+        if not background:
+            if req.noCleanup:
+                await call.log("info", "cleanup: supervised interfaces skipped (--no-cleanup)")
+            else:
+                released.extend(await self._preclean(call, req, host, live, operations, nodes))
         # Release before claim (ADR 0010): a leftover holding a single
         # resource the plan claims goes first — and out of the first look,
         # so the step claiming it runs.
-        released: list[g.ApplyUnit] = []
         found = (
             []
             if background
@@ -1153,6 +1159,49 @@ class Apply:
         step fulfilled is removed (fabric/cleanup.py)."""
         left = await self._leftovers(call, live, steps)
         return await self._remove(call, req, host, "cleanup: leftovers", left)
+
+    async def _preclean(
+        self,
+        call: Call,
+        req: g.IrApplyReq,
+        host: str,
+        live: dict[str, dict[str, Any]],
+        operations: list[tuple[str, Any]],
+        nodes: list[pt.Model],
+    ) -> list[g.ApplyUnit]:
+        """Before the units: on interfaces supervised by a dynamic manager
+        (dhcp/slaac), remove preexisting static addr/route leftovers per
+        family — desired and dynamic ones stay."""
+        ifaces = _supervised_ifaces(nodes)
+        if not ifaces:
+            return []
+        fulfilled, _ = crossed_out([resolve(op, {}) for _unit, op in operations], live)
+        out: list[g.ApplyUnit] = []
+        for netns, iface in ifaces:
+            for family in ("ipv4", "ipv6"):
+                matches = cleanup.on_iface(netns, iface, family)
+
+                def only(
+                    node: cleanup.Node, matches: Callable[[cleanup.Node], bool] = matches
+                ) -> bool:
+                    return not cleanup.is_dynamic(node) and matches(node)
+
+                pre = cleanup.candidates(ours(live), fulfilled, only=only, kinds={"addr", "route"})
+                if not pre:
+                    continue
+                await call.log(
+                    "info", f"cleanup: supervised {iface} ({family}): {len(pre)} leftovers"
+                )
+                for node in pre:
+                    await call.log("info", f"cleanup: remove {node['id']}")
+                result = await self._remove(
+                    call, req, host, f"cleanup: supervised {iface} ({family})", pre
+                )
+                out.append(result)
+                if result.state is g.ApplyState.done:
+                    for node in pre:
+                        live.pop(node["id"], None)
+        return out
 
     @staticmethod
     async def _differing(
@@ -1461,6 +1510,34 @@ _PARENTS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _kernel_iface_name(iface: Any) -> str | None:
+    kind = getattr(iface, "kind", None)
+    if kind == "physical":
+        return str(iface.name)
+    if kind == "vlan":
+        name = getattr(iface, "ifaceName", None)
+        return str(name) if name else f"{iface.vlanParent.name}.{iface.vlanId}"
+    if kind in ("veth", "wireguard"):
+        return str(iface.ifaceName)
+    return None
+
+
+def _supervised_ifaces(nodes: list[pt.Model]) -> list[tuple[str, str]]:
+    """(netns, iface) of kernel-router right sides whose iface is supervised
+    by a dynamic manager (`supervised: true`, set from dhcp/slaac)."""
+    out: set[tuple[str, str]] = set()
+    for node in nodes:
+        if not isinstance(node, pt.KernelRouterNode) or node.key.side is not pt.Side.right:
+            continue
+        for entry in node.data.ifaces or []:
+            if not getattr(entry, "supervised", False):
+                continue
+            name = _kernel_iface_name(entry.iface)
+            if name is not None:
+                out.add((netns_name(node.key.name), name))
+    return sorted(out)
+
+
 def _mark_host(
     live: dict[str, dict[str, Any]], host_node: pt.InfraHostNode, operations: list[tuple[str, Any]]
 ) -> None:
@@ -1473,7 +1550,13 @@ def _mark_host(
         for field in _PARENTS.get(type(operation).__name__, ())
         if isinstance(value := getattr(operation, field, None), str)
     }
-    mark_host(live, host_node.data.reconcile.hostInterfaces, parents)
+    mark_host(
+        live,
+        host_node.data.reconcile.hostInterfaces,
+        parents,
+        host_node.data.reconcile.netns or [],
+        host_node.data.reconcile.iptables,
+    )
 
 
 def service(

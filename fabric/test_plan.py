@@ -54,6 +54,28 @@ class PlanTest(unittest.TestCase):
             ["kernel router", "kernel router side", "kernel router side"],
         )
 
+    def test_a_physical_kernel_router_side_is_always_applied(self) -> None:
+        nodes = []
+        for node in NODES:
+            if node.id == "kernelrouter:kernel-0|side:right":
+                assert isinstance(node, pt.KernelRouterNode)
+                iface = pt.KernelRouterInterface(
+                    host="chassis-1",
+                    iface=pt.KernelIfacePhysical(kind="physical", name="o200"),
+                    supervised=True,
+                )
+                node = dataclasses.replace(
+                    node, data=dataclasses.replace(node.data, ifaces=[iface])
+                )
+            nodes.append(node)
+        units = {u.name: u for u in plan_units(nodes, "chassis-1")}
+        side = units["kernel router side: kernel-0 (right)"]
+        links = [
+            s for s in side.steps if isinstance(s, g.PrimitiveStep) and s.key.startswith("link:")
+        ]
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0].decide, g.AlwaysDecide(kind="always"))
+
     def test_the_chassis_id_is_a_ref_until_it_runs(self) -> None:
         units = {u.name: u for u in plan_units(NODES, "central-1")}
         port = units["router port: lrp-router-home-left (home)"]  # the gateway port
@@ -149,6 +171,12 @@ class PlanTest(unittest.TestCase):
                 for step in unit.steps:
                     to_operation(step)
 
+    def test_a_kernel_router_namespace_is_prefixed_ofab(self) -> None:
+        units = {u.name: u for u in plan_units(NODES, "chassis-1")}
+        rendered = json.dumps([repr(step) for step in units["kernel router: kernel-0"].steps])
+        self.assertIn("ofab-kernel-0", rendered)
+        self.assertNotIn("ns-kernel-0", rendered)
+
     def test_every_unit_knows_its_scope(self) -> None:
         scopes = {u.name: u.scope for u in plan_units(NODES, "central-1")}
         self.assertEqual(scopes["chassis registration: central-1"], "configure")
@@ -219,7 +247,7 @@ class PlanTest(unittest.TestCase):
         self.assertLess(at("docker exec"), at("ip link set dev zt0 up"))
         self.assertLess(at("ip link set dev zt0 up"), at("192.168.0.0/16"))
         for line in (at("MASQUERADE"), at("ip link set dev zt0 up"), at("192.168.0.0/16")):
-            self.assertIn("ip netns exec c", lines[line])  # from the host, not in the image
+            self.assertIn("ip netns exec ofab-c", lines[line])  # from the host, not in the image
         self.assertNotIn("docker exec -d c iptables", joined)
         # A key file is written with its mode, before the daemon reads it.
         self.assertIn("mode 600", lines[at(f"write_file {state}/authkey")])
@@ -263,7 +291,7 @@ class PlanTest(unittest.TestCase):
         joined = "\n".join(lines)
         self.assertNotIn("MASQUERADE", joined)
         masq = next(i for i, line in enumerate(lines) if "masquerade" in line)
-        self.assertIn("ip netns exec c nft add rule ip ovn_fabric postrouting", lines[masq])
+        self.assertIn("ip netns exec ofab-c nft add rule ip ovn_fabric postrouting", lines[masq])
         self.assertIn("""oifname '"zt0"' masquerade comment '"ovn-fabric:""", lines[masq])
         self.assertLess(masq, next(i for i, line in enumerate(lines) if "docker exec" in line))
         legacy = plan_units(nodes, "chassis-1", firewall=pt.FirewallStyle.iptables_legacy)

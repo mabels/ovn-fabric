@@ -39,7 +39,7 @@ def containers(nodes: list[pt.Model], host: str) -> list[dict[str, Any]]:
                 name = app.name or f"{owner.key.name}-docker"
                 spec: dict[str, Any] = {
                     "name": name,
-                    "image": app.image or f"ovn-fabric-{name}",
+                    "image": app.image or f"ofab-{name}",
                     "command": ["sleep", "infinity"],
                     "privileged": True,
                     "network": "none",

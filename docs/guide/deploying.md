@@ -15,7 +15,7 @@ from a single PEX. Deploying has two steps:
 
 `scripts/fabric-deploy.sh` does both steps over ssh. It deploys the runtime,
 then runs a `fabric` command on the host with the IR on stdin (default:
-`ir-apply create`):
+`ir-apply run`):
 
 ```sh
 ovn-fabric generate-ir topology.ts | scripts/fabric-deploy.sh root@HOST ir-apply run

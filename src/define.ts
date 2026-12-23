@@ -273,7 +273,7 @@ class PlatformImpl implements Platform {
             // tags get the same scope; upstream images are left alone. The
             // topology's original Service handle is not mutated, and the
             // clone records its own endpointRefs.
-            const localPrefix = "ovn-fabric-";
+            const localPrefix = "ofab-";
             const image = spec.service.image.startsWith(localPrefix) &&
                 !spec.service.image.startsWith(
                   `${localPrefix}${this.name}-`,

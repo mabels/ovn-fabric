@@ -236,13 +236,26 @@ class NetnsPrimitiveTest(unittest.TestCase):
                         "set",
                         "eth0.2280",
                         "netns",
-                        "c",
+                        "ofab-c",
                     ),
-                    ("ip", "netns", "exec", "c", "ip", "link", "set", "eth0.2280", "up"),
+                    (
+                        "ip",
+                        "netns",
+                        "exec",
+                        "ofab-c",
+                        "ip",
+                        "link",
+                        "set",
+                        "eth0.2280",
+                        "up",
+                    ),
                 ],
             )
             # It is the container's link now.
-            self.assertEqual(lc.graph.nodes["link:c|eth0.2280"]["netnsRef"], "netns:c")
+            self.assertEqual(
+                lc.graph.nodes["link:ofab-c|eth0.2280"]["netnsRef"],
+                "netns:ofab-c",
+            )
 
             job = FakeJob()
             lc = LifecycleController(Ctx(), job, LifecycleAction.DELETE, "h")
@@ -254,7 +267,7 @@ class NetnsPrimitiveTest(unittest.TestCase):
                         "ip",
                         "netns",
                         "exec",
-                        "c",
+                        "ofab-c",
                         "ip",
                         "link",
                         "set",
@@ -268,6 +281,26 @@ class NetnsPrimitiveTest(unittest.TestCase):
             )
 
         asyncio.run(run())
+
+    def test_a_physical_link_is_moved_in_when_present_and_back_out_on_delete(self) -> None:
+        link = HostPrimitive("h").netns("ns-router").add_link("o200", "physical")
+        primitive = link.as_primitive()
+        move = primitive.create_cmds[0]
+        self.assertEqual(move.argv[:2], ("sh", "-c"))
+        self.assertIn("ip link show dev o200", move.argv[2])
+        self.assertIn("ip link set dev o200 netns ns-router", move.argv[2])
+        self.assertEqual(
+            primitive.create_cmds[1].argv,
+            ("ip", "netns", "exec", "ns-router", "ip", "link", "set", "o200", "up"),
+        )
+        back, up = primitive.delete_cmds
+        self.assertEqual(
+            back.argv,
+            ("ip", "netns", "exec", "ns-router", "ip", "link", "set", "o200", "netns", "1"),
+        )
+        self.assertTrue(back.optional)
+        self.assertEqual(up.argv, ("ip", "link", "set", "o200", "up"))
+        self.assertTrue(up.optional)
 
     def test_a_route_s_metric_is_a_whole_number(self) -> None:
         route = HostPrimitive("h").netns("ns").add_route("10.0.0.0/8", "eth0", "10.0.0.1", 400.0)

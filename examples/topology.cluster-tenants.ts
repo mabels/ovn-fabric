@@ -101,6 +101,7 @@ export const network = defineNetwork(secrets.names.network, (net) => {
     // → internet-wan-cable-box
     host: chassisSsh,
     iface: secrets.ifaces.wanCableBox,
+    addressing: "static",
     // our address on the cable box's net: the gateway towards ovn-fabric
     ipaddrs: wanCableBoxNet.host(wanCableBoxHosts.toOvnFabricGateway).ipaddrs(),
     routes: [
@@ -291,7 +292,7 @@ export const network = defineNetwork(secrets.names.network, (net) => {
     services: [
       {
         service: net.service("platform.dns", {
-          image: "ovn-fabric-coredns:netdebug",
+          image: "ofab-coredns:netdebug",
           cmd: ["-conf", "/etc/coredns/Corefile"],
           files: [
             {

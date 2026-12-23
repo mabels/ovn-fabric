@@ -266,10 +266,10 @@ class LiveNicTest(unittest.TestCase):
             ),
         ]
         live = {
-            f"addr:ovn-fabric-dns|home|{a}": {
+            f"addr:ofab-ovn-fabric-dns|home|{a}": {
                 "kind": "addr",
-                "netnsRef": "netns:ovn-fabric-dns",
-                "linkRef": "link:ovn-fabric-dns|home",
+                "netnsRef": "netns:ofab-ovn-fabric-dns",
+                "linkRef": "link:ofab-ovn-fabric-dns|home",
                 "address": a.split("/")[0],
                 "prefixlen": int(a.split("/")[1]),
             }
@@ -298,10 +298,10 @@ class LeftoverNicTest(unittest.TestCase):
         # a workload that left the IR: its NIC (named after the switch) still
         # holds .1 on ls:home until the cleanup — no new name may get it
         live = {
-            "addr:ovn-fabric-old|home|192.168.1.2/24": {
+            "addr:ofab-ovn-fabric-old|home|192.168.1.2/24": {
                 "kind": "addr",
-                "netnsRef": "netns:ovn-fabric-old",
-                "linkRef": "link:ovn-fabric-old|home",
+                "netnsRef": "netns:ofab-ovn-fabric-old",
+                "linkRef": "link:ofab-ovn-fabric-old|home",
                 "address": "192.168.1.2",
                 "prefixlen": 24,
             }

@@ -782,7 +782,7 @@ Deno.test("kernelRouterEndpoint: kernel.app services resolve to app descriptors 
   assertEquals(node(nodes, "kernelrouter:router-wan|side:right").data["apps"], [
     {
       kind: "docker",
-      image: "ovn-fabric-router-wan",
+      image: "ofab-router-wan",
       name: "router-wan-dhcpcd",
       cmd: ["/sbin/dhcpcd"],
       // It configures the router's interfaces: that, and nothing more.
@@ -967,7 +967,7 @@ Deno.test("kernelRouterEndpoint: builder function + buildAppDocker, image defaul
   assertEquals(node(nodes, "kernelrouter:router-wan|side:right").data["apps"], [
     {
       kind: "docker",
-      image: "ovn-fabric-router-wan",
+      image: "ofab-router-wan",
       build: { from: "alpine:latest", packages: ["dhcpcd"] },
       name: "router-wan-dhcpcd",
       cmd: ["/sbin/dhcpcd"],
@@ -1312,7 +1312,7 @@ Deno.test("tunnelRouterEndpoint: tailscale is a docker app with its key as a 600
     kind: "tailscale",
     loginServer: "https://hs.example",
     authKey: "the-key",
-    upArgs: ["--accept-routes"],
+    upArgs: ["--stateful-filtering"],
     masq: ["ipv4"],
   });
   const app = right.apps?.find((a) => a.kind === "docker");
@@ -1338,9 +1338,9 @@ Deno.test("tunnelRouterEndpoint: tailscale is a docker app with its key as a 600
       "--netfilter-mode=off",
       "--hostname=router-ts", // the router's name at the control server
       "--accept-dns=false",
-      "--accept-routes=true",
+      "--accept-routes=false",
       "--snat-subnet-routes=false",
-      "--accept-routes",
+      "--stateful-filtering",
       "--tun=tailscale0",
     ]
   ) {
@@ -1362,7 +1362,7 @@ Deno.test("tunnelRouterEndpoint: tailscale typed options map to up args", () => 
     advertiseRoutes: ["192.168.128.0/24", " fd00::/64 "],
     advertiseExitNode: true,
     tags: ["eng", "tag:montreal,ssh"],
-    acceptRoutes: false,
+    acceptRoutes: true,
     acceptDns: true,
     advertiseConnector: true,
     exitNode: "auto:any",
@@ -1380,7 +1380,7 @@ Deno.test("tunnelRouterEndpoint: tailscale typed options map to up args", () => 
     const part of [
       "--hostname=custom",
       "--accept-dns=true",
-      "--accept-routes=false",
+      "--accept-routes=true",
       "--snat-subnet-routes=true",
       "--advertise-routes=192.168.128.0/24,fd00::/64",
       "--advertise-exit-node",
@@ -2300,7 +2300,7 @@ Deno.test('platform: role "dns" replaces the built-in service and supplies the r
     const bb = net.collisionDomain("bb");
     const app = net.service("app", { image: "x" });
     const myDns = net.service("my-dns", {
-      image: "ovn-fabric-plat-coredns:netdebug",
+      image: "ofab-coredns:netdebug",
       cmd: ["-conf", "/etc/coredns/Corefile"],
     });
     net.createPlatform("plat", {
@@ -2326,7 +2326,7 @@ Deno.test('platform: role "dns" replaces the built-in service and supplies the r
   // The built-in is NOT instantiated.
   assertThrows(() => node(nodes, "kernel.app.container:cp-plat-platform.dns"));
   const custom = node(nodes, "kernel.app.container:cp-plat-my-dns");
-  assertEquals(custom.data["image"], "ovn-fabric-plat-coredns:netdebug");
+  assertEquals(custom.data["image"], "ofab-plat-coredns:netdebug");
 
   const router = network.allRouters.find((r) =>
     r.endpoints.some((e) => e.l2Segment.name === "control-plane")

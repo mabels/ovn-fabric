@@ -29,6 +29,8 @@ topology is a configuration change, not a redesign.
 | `os` | `{ distro, version?, platform? }`. The distro is `ubuntu`, `debian`, `fedora` or `rocky`; the platform is `generic` or `rpi`. Anything left out is discovered on the host. |
 | `dependencyOverrides` | replacement packages for an abstract dependency (`ovn`, `docker`, `traceroute`, …): a package at a version, a package file already on the host, or an extra repository |
 | `reconcile.hostInterfaces` | the host's own interfaces the runtime must leave alone, such as `["host", "lo"]` |
+| `reconcile.netns` | regexes for namespaces (and everything inside them) to leave alone, e.g. `["^cni-"]` |
+| `reconcile.iptables` | regexes for iptables/nft table, chain or target names to leave alone; default `["^KUBE", "^DOCKER", "^FLANNEL", "^CNI"]` |
 | `monitoring.ipfix` | IPFIX flow export from the host's bridges: `{ target, sampling?, … }` |
 
 ### Collision domains

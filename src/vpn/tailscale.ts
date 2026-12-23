@@ -53,7 +53,7 @@ export function tailscaleApp(
     "--netfilter-mode=off",
     ...(hostname !== undefined ? [`--hostname=${hostname}`] : []),
     `--accept-dns=${workload.acceptDns ?? false}`,
-    `--accept-routes=${workload.acceptRoutes ?? true}`,
+    `--accept-routes=${workload.acceptRoutes ?? false}`,
     `--snat-subnet-routes=${workload.snatSubnetRoutes ?? false}`,
     ...(advertiseRoutes.length > 0
       ? [`--advertise-routes=${advertiseRoutes.join(",")}`]
@@ -102,7 +102,7 @@ ${lines} \\
   // The container, as a Service: it makes its tun device itself
   // (tailscaled --tun) — that, and nothing else.
   const service = defineService(routerName, {
-    image: `ovn-fabric-${routerName}-tailscale`,
+    image: `ofab-${routerName}-tailscale`,
     cmd: ["/usr/local/bin/tailscale-up"],
     build: { from: base, dockerfile },
     securityEnable: ["TUN"],

@@ -59,7 +59,7 @@ ${ztScriptLines} \\
   // The container, as a Service: it makes its tun device itself
   // (zt0) — that, and nothing else.
   const service = defineService(routerName, {
-    image: `ovn-fabric-${routerName}-zerotier`,
+    image: `ofab-${routerName}-zerotier`,
     cmd: ["/usr/local/bin/zerotier-up"],
     build: { from: base, dockerfile },
     securityEnable: ["TUN"],
