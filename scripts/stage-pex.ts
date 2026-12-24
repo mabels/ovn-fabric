@@ -6,10 +6,24 @@
 // deno.json, so run scripts/patch-version.mjs first) and the lowest Python
 // the code targets (pyproject.toml's ruff target-version).
 //
-//   deno run --allow-read --allow-write scripts/stage-pex.ts [dist/fabric.pex]
+//   deno run --allow-read --allow-write --allow-env --allow-run scripts/stage-pex.ts [dist/fabric.pex]
 
-import { buildInfo } from "../src/build-info.ts";
+import { buildInfo, type BuildInfoEnv } from "../src/build-info.ts";
 import { sha256Hex } from "../src/pex.ts";
+
+function envOr(key: string): string | undefined {
+  try {
+    return Deno.env.get(key) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const buildEnv: BuildInfoEnv = {
+  OVN_FABRIC_COMMIT: envOr("OVN_FABRIC_COMMIT"),
+  OVN_FABRIC_DIRTY: envOr("OVN_FABRIC_DIRTY"),
+  OVN_FABRIC_VERSION: envOr("OVN_FABRIC_VERSION"),
+};
 
 const source = Deno.args[0] ?? "dist/fabric.pex";
 const bytes = await Deno.readFile(source);
@@ -25,7 +39,7 @@ if (target === undefined) {
   throw new Error("pyproject.toml: no ruff target-version");
 }
 const minPython = `3.${target}`;
-const info = await buildInfo(Deno.cwd());
+const info = await buildInfo(Deno.cwd(), buildEnv);
 const provenance = info.commit
   ? `  commit: ${JSON.stringify(info.commit)},\n  dirty: ${
     JSON.stringify(info.dirty)

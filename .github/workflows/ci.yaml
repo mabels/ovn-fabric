@@ -133,7 +133,7 @@ jobs:
           OVN_FABRIC_DIRTY: "false"
         run: |
           .venv-build/bin/python -m fabric bundle --output dist/fabric.pex
-          npx deno run --allow-read --allow-write scripts/stage-pex.ts dist/fabric.pex
+          npx deno run --allow-read --allow-write --allow-env --allow-run scripts/stage-pex.ts dist/fabric.pex
           npx deno publish --dry-run --allow-dirty 2>&1 | tee /tmp/jsr-dry-run.txt
           grep -q "assets/fabric.pex" /tmp/jsr-dry-run.txt
           npm pack --dry-run 2>&1 | tee /tmp/npm-dry-run.txt
@@ -251,7 +251,11 @@ jobs:
           .venv-build/bin/python -m fabric bundle --output dist/fabric.pex
 
       - name: Stage the runtime into the package (assets/fabric.pex, src/pex_meta.ts)
-        run: npx deno run --allow-read --allow-write scripts/stage-pex.ts dist/fabric.pex
+        env:
+          OVN_FABRIC_COMMIT: ${{ github.sha }}
+          OVN_FABRIC_DIRTY: "false"
+          OVN_FABRIC_VERSION: ${{ steps.version.outputs.version }}
+        run: npx deno run --allow-read --allow-write --allow-env --allow-run scripts/stage-pex.ts dist/fabric.pex
 
       - name: Type-check (final gate before publish)
         run: npx deno check src/*.ts examples/*.ts

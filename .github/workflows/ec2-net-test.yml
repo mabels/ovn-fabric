@@ -115,7 +115,11 @@ jobs:
           npx deno run --allow-read --allow-write --allow-run --allow-net --allow-env fabric/schema/generate.ts
           .venv-build/bin/python -m fabric bundle --output dist/fabric.pex
       - name: Stage the runtime into the package (assets/fabric.pex, src/pex_meta.ts)
-        run: npx deno run --allow-read --allow-write scripts/stage-pex.ts dist/fabric.pex
+        env:
+          OVN_FABRIC_COMMIT: ${{ github.sha }}
+          OVN_FABRIC_DIRTY: "false"
+          OVN_FABRIC_VERSION: ${{ steps.version.outputs.version }}
+        run: npx deno run --allow-read --allow-write --allow-env --allow-run scripts/stage-pex.ts dist/fabric.pex
       - name: Publish to npm (dist-tag rc, OIDC trusted publisher)
         run: |
           npm install -g npm@11
