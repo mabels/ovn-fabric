@@ -19,11 +19,17 @@ export async function generatorInfo(
     ? { commit: "", dirty: false, release: "" }
     : await buildInfo(root, env);
   const published = PEX_META.version !== "0.0.0";
-  const version = published
-    ? PEX_META.version
-    : (info.release || PEX_META.version);
-  const commit = PEX_META.commit || info.commit || undefined;
-  const dirty = PEX_META.dirty ??
+  const version = env.OVN_FABRIC_VERSION ||
+    (published ? PEX_META.version : (info.release || PEX_META.version));
+  const commit = env.OVN_FABRIC_COMMIT || PEX_META.commit || info.commit ||
+    undefined;
+  const dirtyEnv =
+    env.OVN_FABRIC_DIRTY === undefined || env.OVN_FABRIC_DIRTY === ""
+      ? undefined
+      : ["1", "true", "yes", "on"].includes(
+        env.OVN_FABRIC_DIRTY.trim().toLowerCase(),
+      );
+  const dirty = dirtyEnv ?? PEX_META.dirty ??
     (commit !== undefined ? info.dirty : undefined);
   return {
     version,
