@@ -128,6 +128,9 @@ jobs:
       # as a release would, then both publishes dry-run, so a broken
       # include fails on every push and not first on a tag.
       - name: Package check — PEX staged into the JSR and npm packages
+        env:
+          OVN_FABRIC_COMMIT: ${{ github.sha }}
+          OVN_FABRIC_DIRTY: "false"
         run: |
           .venv-build/bin/python -m fabric bundle --output dist/fabric.pex
           npx deno run --allow-read --allow-write scripts/stage-pex.ts dist/fabric.pex
@@ -229,11 +232,16 @@ jobs:
         run: npm install
 
       - name: Patch version from tag into package.json / deno.json
+        id: version
         run: node scripts/patch-version.mjs package.json deno.json
 
       # ADR 0016: the runtime is built ONCE, here, from the tagged commit,
       # and both packages carry this one file (one hash per release).
       - name: Build the runtime (fabric.pex)
+        env:
+          OVN_FABRIC_COMMIT: ${{ github.sha }}
+          OVN_FABRIC_DIRTY: "false"
+          OVN_FABRIC_VERSION: ${{ steps.version.outputs.version }}
         run: |
           python3 -m venv .venv-build
           .venv-build/bin/pip install --quiet -r requirements.txt

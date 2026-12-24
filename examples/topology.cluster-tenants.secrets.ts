@@ -70,6 +70,7 @@ function testSecrets(ctx: string): SiteSecrets {
         public: "<<test-zerotier-identity.public>>",
         secret: "<<test-zerotier-identity.secret>>",
       },
+      masq: ["ipv4", "ipv6"], // out of zt0: the mesh has no route back to home
     },
     tailscale: {
       loginServer: "https://headscale.example.com",

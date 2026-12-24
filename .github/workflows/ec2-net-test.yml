@@ -103,6 +103,10 @@ jobs:
         id: version
         run: node scripts/patch-version.mjs --rc package.json deno.json
       - name: Build the runtime (fabric.pex)
+        env:
+          OVN_FABRIC_COMMIT: ${{ github.sha }}
+          OVN_FABRIC_DIRTY: "false"
+          OVN_FABRIC_VERSION: ${{ steps.version.outputs.version }}
         run: |
           python3 -m venv .venv-build
           .venv-build/bin/pip install --quiet -r requirements.txt

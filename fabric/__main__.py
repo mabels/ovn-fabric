@@ -286,8 +286,15 @@ async def _version(args: argparse.Namespace) -> int:
     res = await _ask(args.address, g.VersionReq(kind="VersionReq"))
     if not isinstance(res, g.VersionRes):
         return 1
-    runs = f", {res.hash}" if res.hash else ", from a source checkout"
-    print(f"runtime {res.runtime} (protocol {res.protocol}{runs})")
+    parts = [f"protocol {res.protocol}"]
+    if res.commit:
+        dirty = "+dirty" if res.dirty else ""
+        parts.append(f"commit {res.commit}{dirty}")
+    elif not res.hash:
+        parts.append("from a source checkout")
+    if res.hash:
+        parts.append(res.hash)
+    print(f"runtime {res.runtime} ({', '.join(parts)})")
     return 0
 
 
@@ -505,15 +512,29 @@ def _read_ir(path: str) -> g.IrCollection | None:
     return ir
 
 
+def _generator_text(info: g.IrInfo) -> str:
+    gen = info.generator
+    if gen is None:
+        return "-"
+    if gen.commit:
+        dirty = "+dirty" if gen.dirty else ""
+        return f"{gen.version} @ {gen.commit[:12]}{dirty}"
+    return gen.version
+
+
 def _print_irs(res: g.IrListRes) -> None:
     # The hash first and whole: it is the IR's identity (copy it for
     # ir-get/ir-delete); the name, if any, last.
-    print(f"{'HASH':<71}  {'NODES':>5}  {'STORED':<19}  {'HOSTS':<20}  NAME")
+    print(f"{'HASH':<71}  {'NODES':>5}  {'STORED':<19}  {'GENERATOR':<28}  " f"{'HOSTS':<20}  NAME")
     for info in res.irs:
         stored = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(info.storedAt))
         name = "-" if info.name == info.hash else info.name
         hosts = ", ".join(info.hosts)
-        print(f"{info.hash:<71}  {info.nodes:>5}  {stored:<19}  {hosts:<20}  {name}")
+        generator = _generator_text(info)
+        print(
+            f"{info.hash:<71}  {info.nodes:>5}  {stored:<19}  {generator:<28}  "
+            f"{hosts:<20}  {name}"
+        )
 
 
 async def _ir_put(args: argparse.Namespace) -> int:
@@ -697,7 +718,7 @@ async def _ir_get(args: argparse.Namespace) -> int:
     res = await _ask(args.address, g.IrGetReq(kind="IrGetReq", ref=args.ref))
     if not isinstance(res, g.IrGetRes):
         return 1
-    json.dump(plain(res.ir.collection), sys.stdout, indent=2)
+    json.dump(plain(res.ir), sys.stdout, indent=2)
     print()
     return 0
 

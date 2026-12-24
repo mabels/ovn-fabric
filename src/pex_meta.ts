@@ -15,6 +15,10 @@ export interface PexMeta {
   readonly bytes: number;
   /** The lowest `python3` a target may have, e.g. "3.11". */
   readonly minPython: string;
+  /** The commit the package was built from (absent in a source checkout). */
+  readonly commit?: string;
+  /** Whether that build had tracked local changes. */
+  readonly dirty?: boolean;
 }
 
 export const PEX_META: PexMeta = {

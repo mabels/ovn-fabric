@@ -167,6 +167,18 @@ class ContentStore:
                 json.dumps({**meta, "storedAt": meta.get("storedAt", time.time())}).encode(),
             )
 
+    def update_meta(self, digest: str, meta: dict[str, Any]) -> None:
+        """Merge records into a blob's meta (its content is unchanged)."""
+        path = self.dir / f"{digest.removeprefix('sha256:')}.meta.json"
+        try:
+            current = json.loads(path.read_text())
+        except FileNotFoundError:
+            current = {}
+        if not isinstance(current, dict):
+            current = {}
+        current.update(meta)
+        write_atomically(path, json.dumps(current).encode())
+
     def _collect(self, refs: dict[str, str]) -> None:
         """Remove blobs no name points to, keeping the newest `keep` of them."""
         named = set(refs.values())

@@ -23,11 +23,17 @@ export const VersionReq = type({
 
 export const VersionRes = type({
   kind: "'VersionRes'",
+  // The package release version (from deno.json/package.json, tag-derived in
+  // CI; 0.0.0 in a source checkout) — baked into the PEX at build time.
   runtime: "string",
   protocol: "number.integer",
   // The sha256 of the PEX the runtime runs from (ADR 0012) — absent when it
   // runs from a source checkout.
   "hash?": "string",
+  // Build provenance baked into the PEX (fabric/bundle.py) — absent when it
+  // runs from a source checkout.
+  "commit?": "string",
+  "dirty?": "boolean",
 });
 
 // ── system dependency resolver (fabric/services/sysdeps.py) ─────────────────
@@ -233,11 +239,20 @@ export const AbstractDepsRes = type({
 
 // ── IR manager (fabric/services/ir.py) ──────────────────────────────────
 
+/** The CLI/generator that produced an IR. */
+export const IrGenerator = type({
+  version: "string",
+  "commit?": "string",
+  "dirty?": "boolean",
+});
+
 /** The IR as a part: its nodes, typed by ovn-fabric's own IR schema
- * (src/protocol.ts). */
+ * (src/protocol.ts), and the generator that produced it (metadata, not
+ * part of the content hash). */
 export const IrCollection = type({
   kind: "'IrCollection'",
   collection: IRNode.array(),
+  "generator?": IrGenerator,
 });
 
 /** What storing did: a new IR, the same content again, or the name now
@@ -255,6 +270,8 @@ export const IrInfo = type({
   bytes: "number.integer",
   /** When this content was stored (seconds since the epoch). */
   storedAt: "number",
+  /** The CLI/generator that produced it, when it was stored with one. */
+  "generator?": IrGenerator,
 });
 
 /** Validate, normalize and store an IR — under `name`, or (without one)

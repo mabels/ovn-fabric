@@ -90,6 +90,8 @@ export interface Secrets extends Context {
   readonly zerotier: {
     readonly networkId: string;
     readonly identity: { readonly public: string; readonly secret: string };
+    /** Families masqueraded out of zt0; omitted: not masqueraded. */
+    readonly masq?: readonly ("ipv4" | "ipv6")[];
   };
   /** The headscale server home-vpn-tailscale logs in to; optionally its
    * pre-auth key and node state (tailscaled.state). */

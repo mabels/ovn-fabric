@@ -33,6 +33,7 @@ import json
 import logging
 import re
 from pathlib import Path
+from typing import Any
 
 from runtime.message import BodySpec, ProtocolError, hydrate_part, plain, register_bodies
 from runtime.peer import Call
@@ -100,10 +101,21 @@ class IrStore:
         req = call.body
         assert isinstance(req, g.IrPutReq)
         normal = normal_form(req.ir)
-        meta = {"nodes": len(req.ir.collection), "hosts": _hosts(req.ir), "bytes": len(normal)}
+        meta: dict[str, object] = {
+            "nodes": len(req.ir.collection),
+            "hosts": _hosts(req.ir),
+            "bytes": len(normal),
+        }
+        generator = plain(req.ir.generator) if req.ir.generator is not None else None
+        if generator is not None:
+            meta["generator"] = generator
         async with self._lock:
             try:
                 put = await asyncio.to_thread(self._store.put, req.name, normal, meta)
+                if put.status == "unchanged" and generator is not None:
+                    await asyncio.to_thread(
+                        self._store.update_meta, put.digest, {"generator": generator}
+                    )
             except StoreError as exc:
                 raise ProtocolError("bad-request", f"not an IR name: {req.name!r}") from exc
         status = g.IrPutStatus(put.status)
@@ -134,8 +146,15 @@ class IrStore:
             raw = await asyncio.to_thread(self._store.blob(digest).read_bytes)
         except (StoreError, FileNotFoundError):
             raise ProtocolError("not-found", f"no IR named or hashed {req.ref!r}") from None
-        ir = hydrate_part(g.IrCollection, {"kind": "IrCollection", "collection": json.loads(raw)})
-        info = await asyncio.to_thread(self._info, name, digest)
+        meta = await asyncio.to_thread(self._store.meta, digest)
+        raw_ir: dict[str, object] = {
+            "kind": "IrCollection",
+            "collection": json.loads(raw),
+        }
+        if isinstance(meta.get("generator"), dict):
+            raw_ir["generator"] = meta["generator"]
+        ir = hydrate_part(g.IrCollection, raw_ir)
+        info = self._info_from_meta(name, digest, meta)
         return g.IrGetRes(kind="IrGetRes", info=info, ir=ir)
 
     async def delete(self, call: Call) -> object:
@@ -153,7 +172,13 @@ class IrStore:
     # -- storage -------------------------------------------------------------
 
     def _info(self, name: str, digest: str) -> g.IrInfo:
-        meta = self._store.meta(digest)
+        return self._info_from_meta(name, digest, self._store.meta(digest))
+
+    def _info_from_meta(self, name: str, digest: str, meta: dict[str, Any]) -> g.IrInfo:
+        raw_generator = meta.get("generator")
+        generator = (
+            hydrate_part(g.IrGenerator, raw_generator) if isinstance(raw_generator, dict) else None
+        )
         return g.IrInfo(
             name=name,
             hash=digest,
@@ -161,6 +186,7 @@ class IrStore:
             hosts=list(meta["hosts"]),
             bytes=int(meta["bytes"]),
             storedAt=float(meta["storedAt"]),
+            generator=generator,
         )
 
 

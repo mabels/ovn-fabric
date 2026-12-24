@@ -33,4 +33,9 @@ PY="$ROOT/.venv-build/bin/python"
 [ -x "$PY" ] || python3 -m venv "$ROOT/.venv-build"
 "$PY" -m pip install --quiet --disable-pip-version-check -r "$ROOT/requirements.txt" >&2
 cd "$ROOT"
+# The checkout's build provenance (commit/profile) comes from the TS helper;
+# the Python bundler only receives OVN_FABRIC_* env.
+if command -v deno >/dev/null 2>&1; then
+  eval "$(deno run --allow-read --allow-run --allow-env "$ROOT/scripts/build-info-env.ts" 2>/dev/null || true)"
+fi
 exec "$PY" -m fabric deploy "$@"

@@ -158,9 +158,8 @@ export const network = defineNetwork(secrets.names.network, (net) => {
         // → home-vpn-zerotier
         kind: "zerotier",
         host: chassisSsh,
-        ...secrets.zerotier, // networkId + identity
+        ...secrets.zerotier, // networkId + identity (+ masq when the context wants it)
         routes: routesTo(secrets.routes.zerotier), // into home-core
-        masq: ["ipv4", "ipv6"], // out of zt0: the mesh has no route back to home
         svc: {
           core: transit(), // → home-svc-zerotier-core
           nat: transit(), // → home-svc-zerotier-nat

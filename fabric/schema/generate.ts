@@ -67,6 +67,7 @@ import {
   IrCollection,
   IrDeleteReq,
   IrDeleteRes,
+  IrGenerator,
   IrGetReq,
   IrGetRes,
   IrInfo,
@@ -140,6 +141,7 @@ const shapes = refNamedShapes({
   AbstractDepsReady: shape(AbstractDepsReady),
   AbstractDepsRes: shape(AbstractDepsRes),
   IrCollection: shape(IrCollection),
+  IrGenerator: shape(IrGenerator),
   IrPutStatus: shape(IrPutStatus),
   IrInfo: shape(IrInfo),
   IrPutReq: shape(IrPutReq),
@@ -204,6 +206,7 @@ shapes["IrCollection"] = {
   properties: {
     kind: { const: "IrCollection" },
     collection: { type: "array", items: { "$ref": "#/$defs/IRNode" } },
+    generator: { "$ref": "#/$defs/IrGenerator" },
   },
   required: ["kind", "collection"],
 };

@@ -8,6 +8,7 @@
 //
 //   deno run --allow-read --allow-write scripts/stage-pex.ts [dist/fabric.pex]
 
+import { buildInfo } from "../src/build-info.ts";
 import { sha256Hex } from "../src/pex.ts";
 
 const source = Deno.args[0] ?? "dist/fabric.pex";
@@ -24,6 +25,12 @@ if (target === undefined) {
   throw new Error("pyproject.toml: no ruff target-version");
 }
 const minPython = `3.${target}`;
+const info = await buildInfo(Deno.cwd());
+const provenance = info.commit
+  ? `  commit: ${JSON.stringify(info.commit)},\n  dirty: ${
+    JSON.stringify(info.dirty)
+  },\n`
+  : "";
 
 await Deno.mkdir("assets", { recursive: true });
 await Deno.writeFile("assets/fabric.pex", bytes);
@@ -39,7 +46,7 @@ await Deno.writeTextFile(
   sha256: ${JSON.stringify(sha256)},
   bytes: ${bytes.length},
   minPython: ${JSON.stringify(minPython)},
-};
+${provenance}};
 `,
 );
 console.log(

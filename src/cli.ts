@@ -26,6 +26,7 @@ import {
 } from "npm:cmd-ts@0.13.0";
 import { pathToFileURL } from "node:url";
 
+import { generatorInfo } from "./generator-info.ts";
 import { buildGraph } from "./graph.ts";
 import { toIR } from "./ir.ts";
 import { buildJsonSchema } from "./protocol.ts";
@@ -209,7 +210,17 @@ const generateIr = command({
   handler: async ({ configPath, runtime }) => {
     const net = await loadConfig(configPath, runtime);
     const nodes = toIR(net);
-    console.log(JSON.stringify(Object.values(nodes), null, 2));
+    console.log(
+      JSON.stringify(
+        {
+          kind: "IrCollection",
+          collection: Object.values(nodes),
+          generator: await generatorInfo(),
+        },
+        null,
+        2,
+      ),
+    );
   },
 });
 
@@ -557,7 +568,15 @@ const deployCmd = command({
       let ir: string | undefined;
       if (a.topology !== undefined) {
         const net = await loadConfig(a.topology, a.runtime);
-        ir = JSON.stringify(Object.values(toIR(net)), null, 2);
+        ir = JSON.stringify(
+          {
+            kind: "IrCollection",
+            collection: Object.values(toIR(net)),
+            generator: await generatorInfo(),
+          },
+          null,
+          2,
+        );
         if (a.saveIr !== undefined) {
           await Deno.writeTextFile(a.saveIr, ir + "\n");
         }

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from runtime import PROTOCOL, __version__
+from runtime import PROTOCOL, __version__, build_info
 from runtime.message import BodySpec, register_bodies
 from runtime.peer import Call
 from runtime.service import Service
@@ -19,7 +19,15 @@ register_bodies(BODIES)  # clients decode these too
 
 async def version(call: Call) -> object:
     await call.log("info", f"version requested by {call.msg.header.source}")
-    return g.VersionRes(kind="VersionRes", runtime=__version__, protocol=PROTOCOL, hash=own_hash())
+    commit = build_info.COMMIT or None
+    return g.VersionRes(
+        kind="VersionRes",
+        runtime=__version__,
+        protocol=PROTOCOL,
+        hash=own_hash(),
+        commit=commit,
+        dirty=build_info.DIRTY if commit else None,
+    )
 
 
 def service() -> Service:

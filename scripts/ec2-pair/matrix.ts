@@ -36,6 +36,7 @@ import {
   run,
   string,
 } from "npm:cmd-ts@0.13.0";
+import { buildInfo, buildInfoEnv } from "../../src/build-info.ts";
 import {
   type EC2Client,
   EC2Client as EC2,
@@ -950,7 +951,10 @@ const cmd = command({
               `python3 -m venv .venv-build; ` +
               `.venv-build/bin/pip install --quiet -r requirements.txt; fi; ` +
               `.venv-build/bin/python -m fabric bundle -o ${shq(pexPath)}`,
-            Deno.env.toObject(),
+            {
+              ...Deno.env.toObject(),
+              ...buildInfoEnv(await buildInfo(Deno.cwd())),
+            },
             "[bundle]",
           );
           return pexPath;

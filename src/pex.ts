@@ -14,6 +14,7 @@
 
 import { fileURLToPath } from "node:url";
 
+import { buildInfo, buildInfoEnv } from "./build-info.ts";
 import { PEX_META, type PexMeta } from "./pex_meta.ts";
 
 /** A PEX on the local disk, ready for scp. */
@@ -112,6 +113,7 @@ async function bundleFromCheckout(root: string): Promise<LocalPex> {
   const { success } = await new Deno.Command(python, {
     args: ["-m", "fabric", "bundle", "--output", output],
     cwd: root,
+    env: { ...Deno.env.toObject(), ...buildInfoEnv(await buildInfo(root)) },
     stdout: "null",
     stderr: "inherit",
   }).output();

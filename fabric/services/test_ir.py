@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-from runtime.message import hydrate_part
+from runtime.message import hydrate_part, plain
 from runtime.peer import Peer, RemoteError
 from runtime.runtime import Runtime
 from runtime.test_message import IR_SAMPLE
@@ -162,6 +162,47 @@ class StoreTest(unittest.TestCase):
                     await client.ask(g.IrDeleteReq(kind="IrDeleteReq", ref=named.hash), timeout=5)
                 self.assertEqual(caught.exception.code, "still-named")
                 self.assertIn("draft", str(caught.exception))
+
+        asyncio.run(run())
+
+    def test_generator_metadata_is_stored_and_listed(self) -> None:
+        async def run() -> None:
+            root = tempfile.mkdtemp()
+            async with _client(root) as client:
+                gen = g.IrGenerator(version="0.1.0", commit="abc123", dirty=True)
+                ir = hydrate_part(
+                    g.IrCollection,
+                    {
+                        "kind": "IrCollection",
+                        "collection": IR_SAMPLE,
+                        "generator": plain(gen),
+                    },
+                )
+                put = (
+                    await client.ask(g.IrPutReq(kind="IrPutReq", name="draft", ir=ir), timeout=5)
+                ).body
+                listed = (await client.ask(g.IrListReq(kind="IrListReq"), timeout=5)).body
+                (info,) = listed.irs
+                self.assertEqual(info.generator, gen)
+                got = (await client.ask(g.IrGetReq(kind="IrGetReq", ref="draft"), timeout=5)).body
+                self.assertEqual(got.info.generator, gen)
+                self.assertEqual(got.ir.generator, gen)
+                self.assertEqual(got.info.hash, put.hash)
+                # same content with a newer generator: hash stays, metadata updates
+                newer = hydrate_part(
+                    g.IrCollection,
+                    {
+                        "kind": "IrCollection",
+                        "collection": IR_SAMPLE,
+                        "generator": plain(g.IrGenerator(version="0.2.0")),
+                    },
+                )
+                again = (
+                    await client.ask(g.IrPutReq(kind="IrPutReq", name="draft", ir=newer), timeout=5)
+                ).body
+                self.assertEqual((again.status, again.hash), (UNCHANGED, put.hash))
+                listed = (await client.ask(g.IrListReq(kind="IrListReq"), timeout=5)).body
+                self.assertEqual(listed.irs[0].generator, g.IrGenerator(version="0.2.0"))
 
         asyncio.run(run())
 
