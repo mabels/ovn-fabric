@@ -70,6 +70,16 @@ def _link(node: Node) -> list[list[str]]:
     return [_in_netns(node, ["ip", "link", "delete", str(node["ifname"])])]
 
 
+def _return_link(node: Node) -> list[list[str]]:
+    """Move a host/physical link back from an old netns to the root netns
+    without deleting the device."""
+    ifname = str(node["ifname"])
+    return [
+        _in_netns(node, ["ip", "link", "set", ifname, "netns", "1"]),
+        ["ip", "link", "set", ifname, "up"],
+    ]
+
+
 def _netns(node: Node) -> list[list[str]]:
     return [["ip", "netns", "delete", str(node["name"])]]
 
@@ -250,9 +260,17 @@ def removal_order(nodes: Iterable[Node]) -> list[Node]:
     return created[::-1]
 
 
-def unit(nodes: list[Node]) -> g.Unit:
+def unit(nodes: list[Node], *, return_links: Collection[str] = ()) -> g.Unit:
     """The unit that removes `nodes`: run as a delete, best effort, its
-    steps rewound — so they are listed last-removed first."""
+    steps rewound — so they are listed last-removed first. Nodes whose id is
+    in `return_links` are moved back to the root netns instead of deleted."""
+    return_set = set(return_links)
+
+    def commands(node: Node) -> list[list[str]]:
+        if str(node["id"]) in return_set and node.get("kind") == "link":
+            return _return_link(node)
+        return DELETERS.get(str(node["kind"]), _nothing)(node)
+
     steps: list[g.UnitStepSpec] = [
         g.PrimitiveStep(
             kind="Primitive",
@@ -261,7 +279,7 @@ def unit(nodes: list[Node]) -> g.Unit:
             create=[],
             delete=[
                 g.StepCommand(label=f"{node['id']} (remove)", argv=list(argv), optional=True)
-                for argv in DELETERS.get(str(node["kind"]), _nothing)(node)
+                for argv in commands(node)
             ],
         )
         for node in reversed(nodes)

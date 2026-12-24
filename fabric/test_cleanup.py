@@ -116,6 +116,19 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual([s.key for s in steps], [LINK["id"], ROUTE["id"]])  # type: ignore[union-attr]
         self.assertTrue(all(c.optional for s in steps for c in s.delete))  # type: ignore[union-attr]
 
+    def test_return_links_moves_link_back_to_root_netns_instead_of_deleting(self) -> None:
+        steps = cleanup.unit([LINK], return_links={LINK["id"]}).steps
+        self.assertEqual(len(steps), 1)
+        step = steps[0]
+        assert step.kind == "Primitive"
+        self.assertEqual(
+            [c.argv for c in step.delete],
+            [
+                ["ip", "netns", "exec", "ns", "ip", "link", "set", "eth0", "netns", "1"],
+                ["ip", "link", "set", "eth0", "up"],
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

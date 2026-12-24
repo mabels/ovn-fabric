@@ -39,7 +39,7 @@ import json
 import logging
 import socket
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from typing import Any
 
 from ladops.netns import netns_name
@@ -963,9 +963,15 @@ class Apply:
             await call.log("info", "release before claim skipped (--no-cleanup)")
         elif found:
             held = {item.node_id: live[item.node_id] for item in found}
+            move_back = {item.node_id for item in found if item.move_back}
             released.append(
                 await self._remove(
-                    call, req, host, "release before claim", cleanup.removal_order(held.values())
+                    call,
+                    req,
+                    host,
+                    "release before claim",
+                    cleanup.removal_order(held.values()),
+                    return_links=move_back,
                 )
             )
             for node_id in held:
@@ -1235,12 +1241,19 @@ class Apply:
         return out
 
     async def _remove(
-        self, call: Call, req: g.IrApplyReq, host: str, name: str, nodes: list[Any]
+        self,
+        call: Call,
+        req: g.IrApplyReq,
+        host: str,
+        name: str,
+        nodes: list[Any],
+        *,
+        return_links: Collection[str] = (),
     ) -> g.ApplyUnit:
         """Remove `nodes` (in the order given) as one unit, best effort."""
         await self._progress(call, g.ApplyUnit(name=name, state=g.ApplyState.running))
         client = await self._client()
-        unit = cleanup.unit(nodes)
+        unit = cleanup.unit(nodes, return_links=return_links)
         res = await client.ask(
             g.UnitExecReq(
                 kind="UnitExecReq",
@@ -1274,9 +1287,16 @@ class Apply:
         found = release.find(steps, live, left)
         await call.log("info", f"release before claim: {len(found)}")
         for item in found:
+            how = "move back to root netns; " if item.move_back else ""
             await call.log(
                 "info",
-                f"release {item.node_id} (holds {item.key}, claimed by {item.claimed_by})",
+                f"release {item.node_id} ({how}holds {item.key}, claimed by {item.claimed_by})",
+            )
+        for blocker in release.blocked(steps, live, left):
+            await call.log(
+                "warn",
+                f"release before claim: {blocker.claimed_by} is held by {blocker.node_id} "
+                f"({blocker.holder_id}, owner {blocker.owner}) — not released",
             )
         return found
 
@@ -1557,6 +1577,28 @@ def _mark_host(
         host_node.data.reconcile.netns or [],
         host_node.data.reconcile.iptables,
     )
+    # Links the IR declares as pre-existing (`physical` — including Proxmox
+    # LXC veths whose kernel linkKind is "veth"): protect the link node itself
+    # from cleanup's `ip link delete`, without marking OVS ports on it as host.
+    created_root_links = {
+        getattr(op, field)
+        for _unit, op in operations
+        for field in ("name", "root_leg", "peer")
+        if type(op).__name__ in ("VlanPrimitive", "NetnsLinkPrimitive", "LinkPrimitive")
+        and getattr(op, "kind", None) != "physical"
+        and isinstance(getattr(op, field, None), str)
+    }
+    host_only_links: set[str] = set()
+    for _unit, op in operations:
+        op_name = type(op).__name__
+        if op_name == "NetnsLinkPrimitive" and getattr(op, "kind", None) == "physical":
+            host_only_links.add(str(op.name))
+        elif op_name in ("OVSPort", "OVSAfxdpPort") and str(op.port) not in created_root_links:
+            host_only_links.add(str(op.port))
+    for name in host_only_links:
+        node = live.get(f"link:*global*|{name}")
+        if node is not None and node.get("owner") == OVN_FABRIC:
+            node["owner"] = "host"
 
 
 def service(

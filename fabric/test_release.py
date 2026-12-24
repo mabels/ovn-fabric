@@ -194,3 +194,231 @@ class AddressTest(unittest.TestCase):
             ),
         ]
         self.assertEqual(release.find(steps, live, ["ovn.lrp:r1|lrp-old"]), [])
+
+
+class PhysicalLinkReleaseTest(unittest.TestCase):
+    """Physical/LXC links moved into a netns or attached to a new OVS bridge
+    release an old OVS port or old netns holding them, never delete the link,
+    and never touch foreign bridges/namespaces."""
+
+    def _ovs_live(
+        self,
+        *,
+        link_kind: str = "physical",
+        bridge: str = "br-old",
+        bridge_owner: str = "ovn-fabric",
+        port_owner: str = "host",
+    ) -> dict[str, dict[str, Any]]:
+        nodes: list[dict[str, Any]] = [
+            {
+                "id": f"link:{G}|o200",
+                "kind": "link",
+                "ifname": "o200",
+                "linkKind": link_kind,
+                "mac": "bc:24:11:aa:bb:cc",
+                "netnsRef": f"netns:{G}",
+                "owner": "host" if link_kind == "physical" else "ovn-fabric",
+            },
+            {
+                "id": "ovs.iface:o200",
+                "kind": "ovs.iface",
+                "name": "o200",
+                "portRef": "ovs.port:o200",
+                "owner": port_owner,
+            },
+            {
+                "id": "ovs.port:o200",
+                "kind": "ovs.port",
+                "name": "o200",
+                "bridgeRef": f"ovs.bridge:{bridge}",
+                "ifaceRefs": ["ovs.iface:o200"],
+                "owner": port_owner,
+            },
+            {
+                "id": f"ovs.bridge:{bridge}",
+                "kind": "ovs.bridge",
+                "name": bridge,
+                "portRefs": ["ovs.port:o200"],
+                "owner": bridge_owner,
+            },
+        ]
+        return {n["id"]: n for n in nodes}
+
+    def test_physical_link_moved_to_netns_releases_old_ovs_port(self) -> None:
+        from .primitives.host import HostPrimitive
+
+        step = HostPrimitive("h").netns("ofab-wan").add_link("o200", "physical")
+        live = self._ovs_live(link_kind="physical", bridge="br-old", port_owner="host")
+        found = release.find([step], live, ["ovs.bridge:br-old"])
+        self.assertEqual(
+            found,
+            [
+                release.Release(
+                    "ovs.port:o200", "nic:bc:24:11:aa:bb:cc", "link:ofab-wan|o200", move_back=False
+                )
+            ],
+        )
+        self.assertEqual(release.blocked([step], live, ["ovs.bridge:br-old"]), [])
+
+    def test_lxc_veth_link_releases_ovs_port_without_deleting_link(self) -> None:
+        from .primitives.host import HostPrimitive
+
+        step = HostPrimitive("h").netns("ofab-wan").add_link("o200", "physical")
+        live = self._ovs_live(link_kind="veth", bridge="br-old", port_owner="ovn-fabric")
+        # Even if the root link itself appeared in leftovers, it must never be deleted.
+        found = release.find([step], live, [f"link:{G}|o200", "ovs.bridge:br-old", "ovs.port:o200"])
+        self.assertEqual([r.node_id for r in found], ["ovs.port:o200"])
+        self.assertFalse(any(r.node_id == f"link:{G}|o200" for r in found))
+
+    def test_physical_link_releases_stale_port_on_kept_our_bridge(self) -> None:
+        from .primitives.host import HostPrimitive
+
+        step = HostPrimitive("h").netns("ofab-wan").add_link("o200", "physical")
+        live = self._ovs_live(
+            link_kind="physical", bridge="br-keep", bridge_owner="ovn-fabric", port_owner="host"
+        )
+        # br-keep is still wanted (not in leftovers), but o200 is no longer a port on it.
+        found = release.find([step], live, [])
+        self.assertEqual([r.node_id for r in found], ["ovs.port:o200"])
+
+    def test_physical_link_in_old_netns_is_moved_back_not_deleted(self) -> None:
+        from .primitives.host import HostPrimitive
+
+        for link_kind in ("physical", "veth"):
+            step = HostPrimitive("h").netns("ofab-wan").add_link("o200", "physical")
+            live: dict[str, dict[str, Any]] = {
+                "netns:ovn-wan": {"id": "netns:ovn-wan", "kind": "netns", "owner": "ovn-fabric"},
+                "link:ovn-wan|o200": {
+                    "id": "link:ovn-wan|o200",
+                    "kind": "link",
+                    "ifname": "o200",
+                    "linkKind": link_kind,
+                    "mac": "bc:24:11:aa:bb:cc",
+                    "netnsRef": "netns:ovn-wan",
+                    "owner": "host" if link_kind == "physical" else "ovn-fabric",
+                },
+            }
+            found = release.find([step], live, ["netns:ovn-wan"])
+            self.assertEqual(len(found), 1, link_kind)
+            self.assertEqual(found[0].node_id, "link:ovn-wan|o200")
+            self.assertTrue(found[0].move_back, link_kind)
+
+    def test_foreign_bridge_or_netns_is_not_released_and_reported_as_blocked(self) -> None:
+        from .primitives.host import HostPrimitive
+
+        step = HostPrimitive("h").netns("ofab-wan").add_link("o200", "physical")
+        live = self._ovs_live(
+            link_kind="physical",
+            bridge="br-int",
+            bridge_owner="ovn-controller",
+            port_owner="ovn-controller",
+        )
+        self.assertEqual(release.find([step], live, []), [])
+        blockers = release.blocked([step], live, [])
+        self.assertEqual(
+            [(b.node_id, b.holder_id, b.owner) for b in blockers],
+            [("ovs.port:o200", "ovs.bridge:br-int", "ovn-controller")],
+        )
+
+        ns_live: dict[str, dict[str, Any]] = {
+            "netns:cni-1": {"id": "netns:cni-1", "kind": "netns", "owner": "host"},
+            "link:cni-1|o200": {
+                "id": "link:cni-1|o200",
+                "kind": "link",
+                "ifname": "o200",
+                "linkKind": "veth",
+                "mac": "bc:24:11:aa:bb:cc",
+                "netnsRef": "netns:cni-1",
+                "owner": "host",
+            },
+        }
+        self.assertEqual(release.find([step], ns_live, []), [])
+        ns_blockers = release.blocked([step], ns_live, [])
+        self.assertEqual(
+            [(b.node_id, b.holder_id, b.owner) for b in ns_blockers],
+            [("link:cni-1|o200", "netns:cni-1", "host")],
+        )
+
+    def test_ovs_port_claims_physical_link_off_old_bridge_or_old_netns(self) -> None:
+        from .primitives.host import HostPrimitive
+
+        step = HostPrimitive("h").ovs_port("br-new", "o200")
+        live = self._ovs_live(link_kind="physical", bridge="br-old", port_owner="host")
+        found = release.find([step], live, ["ovs.bridge:br-old"])
+        self.assertEqual([r.node_id for r in found], ["ovs.port:o200"])
+
+        # Already on br-new: nothing released, nothing blocked.
+        kept = self._ovs_live(link_kind="physical", bridge="br-new", port_owner="host")
+        self.assertEqual(release.find([step], kept, []), [])
+        self.assertEqual(release.blocked([step], kept, []), [])
+
+        # Trapped in an old leftover netns: moved back to root netns.
+        ns_live: dict[str, dict[str, Any]] = {
+            "netns:ovn-wan": {"id": "netns:ovn-wan", "kind": "netns", "owner": "ovn-fabric"},
+            "link:ovn-wan|o200": {
+                "id": "link:ovn-wan|o200",
+                "kind": "link",
+                "ifname": "o200",
+                "linkKind": "physical",
+                "mac": "bc:24:11:aa:bb:cc",
+                "netnsRef": "netns:ovn-wan",
+                "owner": "host",
+            },
+        }
+        ns_found = release.find([step], ns_live, ["netns:ovn-wan"])
+        self.assertEqual(
+            [(r.node_id, r.move_back) for r in ns_found], [("link:ovn-wan|o200", True)]
+        )
+
+    def test_vlan_parent_trapped_in_leftover_netns_is_moved_back(self) -> None:
+        from .primitives.host import HostPrimitive
+
+        host = HostPrimitive("h")
+        for step in (
+            host.rootNs().add_vlan("ovnkern", "ovnkern.2143", 2143),
+            host.netns("ofab-wan").add_link("ovnkern.2143", "vlan", parent="ovnkern", vlan_id=2143),
+        ):
+            live: dict[str, dict[str, Any]] = {
+                "netns:meno": {"id": "netns:meno", "kind": "netns", "owner": "ovn-fabric"},
+                "link:meno|ovnkern": {
+                    "id": "link:meno|ovnkern",
+                    "kind": "link",
+                    "ifname": "ovnkern",
+                    "linkKind": "veth",
+                    "mac": "bc:24:11:e0:dd:ba",
+                    "netnsRef": "netns:meno",
+                    "owner": "ovn-fabric",
+                },
+            }
+            found = release.find([step], live, ["netns:meno", "link:meno|ovnkern"])
+            self.assertEqual(
+                [(r.node_id, r.claimed_by, r.move_back) for r in found],
+                [("link:meno|ovnkern", f"link:{G}|ovnkern", True)],
+            )
+
+    def test_vlan_parent_in_root_netns_does_not_release_unrelated_child_vlans(self) -> None:
+        from .primitives.host import HostPrimitive
+
+        step = HostPrimitive("h").rootNs().add_vlan("ovnkern", "ovnkern.2143", 2143)
+        live: dict[str, dict[str, Any]] = {
+            f"link:{G}|ovnkern": {
+                "id": f"link:{G}|ovnkern",
+                "kind": "link",
+                "ifname": "ovnkern",
+                "linkKind": "physical",
+                "mac": "bc:24:11:e0:dd:ba",
+                "netnsRef": f"netns:{G}",
+                "owner": "host",
+            },
+            f"link:{G}|ovnkern.9999": {
+                "id": f"link:{G}|ovnkern.9999",
+                "kind": "link",
+                "ifname": "ovnkern.9999",
+                "linkKind": "vlan",
+                "vlanId": 9999,
+                "linkRef": f"link:{G}|ovnkern",
+                "netnsRef": f"netns:{G}",
+                "owner": "ovn-fabric",
+            },
+        }
+        self.assertEqual(release.find([step], live, [f"link:{G}|ovnkern.9999"]), [])
