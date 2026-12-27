@@ -36,6 +36,31 @@ export type SecurityEnable = "TUN";
  * owning a router's interfaces: NET_ADMIN). */
 export type AppSecurityEnable = SecurityEnable | "NET_CONFIG";
 
+/** One named volume mounted into a container (shared across a pod's containers
+ * under `/var/lib/ovn-fabric/volumes/<service>/<name>`). */
+export interface ServiceVolume {
+  readonly name: string;
+  readonly mountPath: string;
+  readonly readOnly?: boolean;
+}
+
+/** One sidecar container sharing the primary container's network namespace
+ * (`--network=container:<main>`) and named pod volumes. */
+export interface ServiceSidecar {
+  readonly name: string;
+  readonly image: string;
+  readonly cmd?: readonly string[];
+  readonly files?: readonly ServiceFile[];
+  readonly env?: Readonly<Record<string, string>>;
+  readonly volumes?: readonly ServiceVolume[];
+  readonly securityEnable?: readonly SecurityEnable[];
+  readonly build?: {
+    readonly from: string;
+    readonly packages?: readonly string[];
+    readonly dockerfile?: string;
+  };
+}
+
 export interface Service {
   readonly name: string;
   readonly image: string;
@@ -49,6 +74,10 @@ export interface Service {
   /** Environment variables for the container. Same caveat as `files`:
    * ENVIRONMENT is CONFIG — it travels through the IR, so no secrets. */
   readonly env?: Readonly<Record<string, string>>;
+  /** Named persistent/shared volumes mounted into this container. */
+  readonly volumes?: readonly ServiceVolume[];
+  /** Sidecar containers sharing this container's network namespace and volumes. */
+  readonly sidecars?: readonly ServiceSidecar[];
   /** What it may do beyond Docker's defaults. Default: nothing special —
    * the container runs unprivileged. */
   readonly securityEnable?: readonly SecurityEnable[];

@@ -192,6 +192,21 @@ export type PlatformEgressSpec =
   | Omit<OvnRouterEndpointSpec, "kind" | "services">
   | ((ep: EndpointBuilder) => Omit<OvnRouterEndpointSpec, "kind" | "services">);
 
+/** One NIC leg of a platform service (control-plane or another segment). */
+export interface PlatformServiceLeg {
+  /** Collision domain this NIC attaches to. Defaults to the platform's
+   * control-plane collisionDomain when omitted. */
+  readonly l2Segment?: CollisionDomain;
+  /** Addresses for this NIC. On the control-plane segment, omitted →
+   * allocated from the control-plane prefix; on any other segment, required. */
+  readonly ipaddrs?: readonly AddrLike[];
+  readonly routes?: readonly RouterEndpointRoute[];
+  readonly metric?: number;
+  readonly resolver?: Resolver;
+  /** Optional DNS name for this leg (synthesizes a direct publish binding). */
+  readonly name?: string;
+}
+
 /** One admin NIC for the platform's control-plane leg (platform.addService).
  * Deliberately NO `(ep) => ep.attachTo(...)`: the platform owns that
  * endpoint, so it does the attach itself. */
@@ -214,6 +229,9 @@ export interface PlatformServiceSpec {
   /** A single name/cert binding — the platform injects itself as the
    * publish's platform (no platform.publish(...) at the call site). */
   readonly publish?: PublishSpec;
+  /** Explicit NICs for a multihomed platform service. When omitted, the
+   * service gets a single NIC on the platform's control-plane segment. */
+  readonly legs?: readonly PlatformServiceLeg[];
 }
 
 /** A name + cert binding, authored as platform.publish(...) so it carries

@@ -325,6 +325,57 @@ export function serviceNodes(
             ),
           }
           : {}),
+        ...(service.volumes && service.volumes.length > 0
+          ? {
+            volumes: [...service.volumes].sort((a, b) =>
+              a.mountPath < b.mountPath ? -1 : a.mountPath > b.mountPath ? 1 : 0
+            ),
+          }
+          : {}),
+        ...(service.sidecars && service.sidecars.length > 0
+          ? {
+            sidecars: [...service.sidecars]
+              .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+              .map((sc) => ({
+                name: sc.name,
+                image: sc.image,
+                ...(sc.cmd && sc.cmd.length > 0 ? { cmd: [...sc.cmd] } : {}),
+                ...(sc.build ? { build: sc.build } : {}),
+                ...(sc.securityEnable && sc.securityEnable.length > 0
+                  ? {
+                    securityEnable: [...new Set(sc.securityEnable)].sort(),
+                  }
+                  : {}),
+                ...(sc.env && Object.keys(sc.env).length > 0
+                  ? {
+                    env: Object.fromEntries(
+                      Object.entries(sc.env).sort(([a], [b]) =>
+                        a < b ? -1 : a > b ? 1 : 0
+                      ),
+                    ),
+                  }
+                  : {}),
+                ...(sc.files && sc.files.length > 0
+                  ? {
+                    files: [...sc.files].sort((a, b) =>
+                      a.path < b.path ? -1 : a.path > b.path ? 1 : 0
+                    ),
+                  }
+                  : {}),
+                ...(sc.volumes && sc.volumes.length > 0
+                  ? {
+                    volumes: [...sc.volumes].sort((a, b) =>
+                      a.mountPath < b.mountPath
+                        ? -1
+                        : a.mountPath > b.mountPath
+                        ? 1
+                        : 0
+                    ),
+                  }
+                  : {}),
+              })),
+          }
+          : {}),
       },
     });
   }

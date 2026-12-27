@@ -760,6 +760,21 @@ export const KernelAppServiceFile = type({
 export const AppEnv = type({
   "[string]": "string",
 });
+export const KernelAppVolume = type({
+  name: "string",
+  mountPath: "string",
+  "readOnly?": "boolean",
+});
+export const KernelAppSidecar = type({
+  name: "string",
+  image: "string",
+  "cmd?": "string[]",
+  "env?": AppEnv,
+  "files?": KernelAppServiceFile.array(),
+  "volumes?": KernelAppVolume.array(),
+  "securityEnable?": SecurityEnable.array(),
+  "build?": DockerBuild,
+});
 export const KernelAppContainerData = type({
   host: "string",
   image: "string",
@@ -769,6 +784,10 @@ export const KernelAppContainerData = type({
   // Files put into the container's filesystem (Service.files); the deployer
   // writes them on the host and bind-mounts each one read-only.
   "files?": KernelAppServiceFile.array(),
+  // Named persistent/shared pod volumes.
+  "volumes?": KernelAppVolume.array(),
+  // Sidecar containers sharing this container's netns and pod volumes.
+  "sidecars?": KernelAppSidecar.array(),
   // What it may do beyond Docker's defaults (Service.securityEnable).
   "securityEnable?": SecurityEnable.array(),
   "build?": DockerBuild,

@@ -31,6 +31,10 @@ export function defineService(
     ...(svc.build ? { build: svc.build } : {}),
     ...(svc.files && svc.files.length > 0 ? { files: svc.files } : {}),
     ...(svc.env && Object.keys(svc.env).length > 0 ? { env: svc.env } : {}),
+    ...(svc.volumes && svc.volumes.length > 0 ? { volumes: svc.volumes } : {}),
+    ...(svc.sidecars && svc.sidecars.length > 0
+      ? { sidecars: svc.sidecars }
+      : {}),
     ...(svc.securityEnable && svc.securityEnable.length > 0
       ? { securityEnable: svc.securityEnable }
       : {}),

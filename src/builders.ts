@@ -21,6 +21,8 @@ import type {
   SecurityGroup,
   Service,
   ServiceFile,
+  ServiceSidecar,
+  ServiceVolume,
   TunnelRouterEndpoint,
 } from "./types.ts";
 
@@ -179,6 +181,10 @@ export interface ServiceBuilder {
   files?: readonly ServiceFile[];
   /** Environment variables for the container — see Service.env. */
   env?: Readonly<Record<string, string>>;
+  /** Named persistent/shared volumes mounted into the container. */
+  volumes?: readonly ServiceVolume[];
+  /** Sidecar containers sharing the container's network namespace and volumes. */
+  sidecars?: readonly ServiceSidecar[];
   /** What it may do beyond Docker's defaults, e.g. ["TUN"] — see
    * Service.securityEnable. Default: nothing special. */
   securityEnable?: readonly SecurityEnable[];

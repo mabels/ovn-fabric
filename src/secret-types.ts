@@ -52,6 +52,33 @@ export interface TransitPool {
   readonly ipv6: string;
 }
 
+/** One static DNS record served by a Technitium segment instance. */
+export interface TechnitiumStaticRecord {
+  readonly hostname: string;
+  readonly ipv4?: string;
+  readonly ipv6?: string;
+}
+
+/** Per-segment Technitium DNS/DHCP configuration (mirrors Helm values). */
+export interface TechnitiumSegmentSecrets {
+  readonly adminPassword: string;
+  readonly domain: string;
+  readonly ingressHost: string;
+  readonly forwardZone: string;
+  readonly dhcpRange?: { readonly start: string; readonly end: string };
+  readonly upstream?: {
+    readonly protocol: string;
+    readonly nameServer: string;
+  };
+  readonly staticRecords?: readonly TechnitiumStaticRecord[];
+}
+
+export type TechnitiumSegmentName =
+  | "dns-128"
+  | "dns-129"
+  | "dns-130"
+  | "dns-131";
+
 export interface Secrets extends Context {
   /** The network and its platform. */
   readonly names: { readonly network: string; readonly platform: string };
@@ -113,6 +140,10 @@ export interface Secrets extends Context {
   readonly geoVpn: WireguardInterfaceConfig;
   /** The platform's DNS zone and the ACME account's email. */
   readonly domain: { readonly zone: string; readonly acmeEmail: string };
+  /** Per-segment Technitium DNS/DHCP configuration. */
+  readonly technitium: Readonly<
+    Record<TechnitiumSegmentName, TechnitiumSegmentSecrets>
+  >;
 }
 
 /** The VPN gateway secrets: production and test each have their own. */

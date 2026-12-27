@@ -69,13 +69,25 @@ def _emit_service_up(
     """A workload: its image, then its container, NICs and addresses."""
     # Its image: a unit of its own, first in the scope (ADR 0012 §4).
     if node.kind == "kernel.app.container":
+        host = HostPrimitive(emit.label.split(":", 1)[0])
+        image = node.data.image or ""
+        subject = f"{node.key.name} ({image})" if image else node.key.name
         _emit_image(
-            HostPrimitive(emit.label.split(":", 1)[0]),
-            node.data.image or "",
+            host,
+            image,
             _docker_dockerfile(node.data.build) if node.data.build is not None else None,
             f"/var/lib/ovn-fabric/build/{node.key.name}",
-            emit.unit("image", node.data.image or node.key.name),
+            emit.unit("image", subject),
         )
+        for sc in node.data.sidecars or []:
+            sc_name = f"{node.key.name}-{sc.name}"
+            _emit_image(
+                host,
+                sc.image,
+                _docker_dockerfile(sc.build) if sc.build is not None else None,
+                f"/var/lib/ovn-fabric/build/{sc_name}",
+                emit.unit("image", f"{sc_name} ({sc.image})"),
+            )
     workload_unit = emit.unit("workload", node.key.name, key=node.id)
     _emit_service_body(node, faces, addrs, workload_unit)
 
@@ -118,12 +130,20 @@ def _emit_service_body(
             # mount is the host's file: same uid/gid, same permissions).
             mode = int(file.mode, 8) if file.mode is not None else None
             emit.write_file(host_path, body, mode, file.user, file.group)
+    # Named pod volumes (shared across primary + sidecars, preserved across restarts).
+    vol_mounts: list[tuple[str, str]] = []
+    for vol in node.data.volumes or []:
+        vol_host = f"/var/lib/ovn-fabric/volumes/{name}/{vol.name}"
+        emit.ovn(host.make_dir(vol_host))
+        target = f"{vol.mountPath}:ro" if vol.readOnly else vol.mountPath
+        vol_mounts.append((vol_host, target))
     # (Its image: a unit of its own before this one, _emit_service_up.)
     # The service IS the container's command — `docker run -d` runs it
     # in the background (no sleep + docker exec dance).
     env = tuple(sorted((node.data.env or {}).items()))
-    mounts = tuple(
-        (host_path, f"{container_path}:ro") for host_path, container_path, _ in file_mounts
+    mounts = (
+        *tuple((host_path, f"{container_path}:ro") for host_path, container_path, _ in file_mounts),
+        *vol_mounts,
     )
     # DNS resolver (ServiceRef.resolver, resolved by the generator:
     # attachment > control-plane global > CoreDNS). Docker writes
@@ -178,7 +198,7 @@ def _emit_service_body(
         table = 1000 + i
         nic_addrs = addrs.list(ref.ipaddrs)
         networks = [_network_of(a) for a in nic_addrs]
-        nic_unit = emit.unit("NIC", f"{nic} on {bridge}")
+        nic_unit = emit.unit("NIC", f"{node.key.name} {nic} on {bridge}")
         nic_unit.ovn(
             container_ns.add_link(
                 peer,
@@ -226,3 +246,62 @@ def _emit_service_body(
                     container_ns.add_ip_rule(network, table, family),
                     parent=container_ns_var,
                 )
+    # Sidecar containers: join the primary container's netns (`--network=container:<main>`)
+    # and share the pod's named volumes under /var/lib/ovn-fabric/volumes/<service>/.
+    for sc in node.data.sidecars or []:
+        sc_key = f"{name}-{sc.name}"
+        sc_container = f"ovn-fabric-{sc_key}"
+        sc_unit = emit.unit("sidecar", sc_key)
+        sc_files = list(sc.files or [])
+        sc_file_mounts = [
+            (f"/var/lib/ovn-fabric/{sc_key}{f.path}", f.path, f.content) for f in sc_files
+        ]
+        for (host_path, _container_path, content), file in zip(
+            sc_file_mounts, sc_files, strict=True
+        ):
+            parent = host_path.rsplit("/", 1)[0]
+            body = "\n".join(content) if isinstance(content, list) else content
+            sc_unit.ovn(host.make_dir(parent))
+            if file.user is None and file.group is None and file.mode is None:
+                sc_unit.append(host_path, body)
+            else:
+                mode = int(file.mode, 8) if file.mode is not None else None
+                sc_unit.write_file(host_path, body, mode, file.user, file.group)
+        sc_vol_mounts: list[tuple[str, str]] = []
+        for vol in sc.volumes or []:
+            vol_host = f"/var/lib/ovn-fabric/volumes/{name}/{vol.name}"
+            sc_unit.ovn(host.make_dir(vol_host))
+            target = f"{vol.mountPath}:ro" if vol.readOnly else vol.mountPath
+            sc_vol_mounts.append((vol_host, target))
+        sc_mounts = (
+            *tuple(
+                (host_path, f"{container_path}:ro")
+                for host_path, container_path, _ in sc_file_mounts
+            ),
+            *sc_vol_mounts,
+        )
+        sc_env = tuple(sorted((sc.env or {}).items()))
+        sc_docker = host.docker(
+            sc_container,
+            sc.image,
+            command=tuple(sc.cmd or ()),
+            environment=sc_env,
+            volumes=sc_mounts,
+            run_flags=(
+                "--network",
+                f"container:{container}",
+                *_security_flags(sc.securityEnable),
+            ),
+            files=files_hash(
+                *(
+                    "\n".join(content) if isinstance(content, list) else content
+                    for _path, _container_path, content in sc_file_mounts
+                ),
+                *(
+                    f"{f.path}:{f.user}:{f.group}:{f.mode}"
+                    for f in sc_files
+                    if (f.user, f.group, f.mode) != (None, None, None)
+                ),
+            ),
+        )
+        sc_unit.ovn(sc_docker, bind=sc_unit.local(sc_container), decide=Decide.docker_container)

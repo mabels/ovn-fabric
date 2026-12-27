@@ -200,5 +200,51 @@ export function getSecrets(ctx: string | undefined): Secrets {
       },
     },
     domain: { zone: "example.com", acmeEmail: "admin@example.com" },
+    technitium: {
+      "dns-128": {
+        adminPassword: "<<technitium-admin-password>>",
+        domain: "dns-128.lan.example.com",
+        ingressHost: "dns-128.example.com",
+        forwardZone: "lan.example.com",
+        dhcpRange: { start: "10.10.0.50", end: "10.10.0.200" },
+        staticRecords: [
+          { hostname: "gw", ipv4: "10.10.0.1", ipv6: v6("0:0:0:10::1") },
+          { hostname: "dns", ipv4: "10.10.0.5", ipv6: v6("0:0:0:10::5") },
+        ],
+      },
+      "dns-129": {
+        adminPassword: "<<technitium-admin-password>>",
+        domain: "dns-129.dmz.example.com",
+        ingressHost: "dns-129.example.com",
+        forwardZone: "dmz.example.com",
+        dhcpRange: { start: "10.11.0.50", end: "10.11.0.200" },
+        staticRecords: [
+          { hostname: "gw", ipv4: "10.11.0.1", ipv6: v6("0:0:0:11::1") },
+          { hostname: "dns", ipv4: "10.11.0.5", ipv6: v6("0:0:0:11::5") },
+        ],
+      },
+      "dns-130": {
+        adminPassword: "<<technitium-admin-password>>",
+        domain: "dns-130.neighbor.example.com",
+        ingressHost: "dns-130.example.com",
+        forwardZone: "neighbor.example.com",
+        dhcpRange: { start: "10.20.0.50", end: "10.20.0.200" },
+        staticRecords: [
+          { hostname: "gw", ipv4: "10.20.0.1", ipv6: v6("0:0:0:20::1") },
+          { hostname: "dns", ipv4: "10.20.0.5", ipv6: v6("0:0:0:20::5") },
+        ],
+      },
+      "dns-131": {
+        adminPassword: "<<technitium-admin-password>>",
+        domain: "dns-131.usa.example.com",
+        ingressHost: "dns-131.example.com",
+        forwardZone: "usa.example.com",
+        dhcpRange: { start: "10.30.0.50", end: "10.30.0.200" },
+        staticRecords: [
+          { hostname: "gw", ipv4: "10.30.0.1", ipv6: v6("0:0:0:30::1") },
+          { hostname: "dns", ipv4: "10.30.0.5", ipv6: v6("0:0:0:30::5") },
+        ],
+      },
+    },
   };
 }

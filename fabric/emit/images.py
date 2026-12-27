@@ -36,7 +36,7 @@ def _emit_app_image(app: pt.DockerApp, container: str, host: HostPrimitive, emit
         image,
         dockerfile,
         f"/var/lib/ovn-fabric/build/{container}",
-        emit.unit("image", image),
+        emit.unit("image", f"{container} ({image})"),
     )
 
 
@@ -83,4 +83,6 @@ def _image_jobs(host_id: str, nodes: list[pt.Model]) -> list[dict[str, Any]]:
     for node in nodes:
         if node.kind == "kernel.app.container" and node.data.host == host_id:
             add(node.data.image, node.data.build)
+            for sc in node.data.sidecars or []:
+                add(sc.image, sc.build)
     return [by_name[name] for name in sorted(by_name)]

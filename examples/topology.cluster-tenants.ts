@@ -266,13 +266,111 @@ export const network = defineNetwork(secrets.names.network, (net) => {
     challenge: { kind: "dns-01" },
   });
 
+  const controlPlane = net.collisionDomain("control-plane");
+  const homeLan = home.collisionDomains["lan"];
+  if (homeLan === undefined) throw new Error('tenant "home" has no lan cable');
   const homeDmz = home.collisionDomains["dmz"];
   if (homeDmz === undefined) throw new Error('tenant "home" has no dmz cable');
+  const neighborLan = neighbor.collisionDomains["lan"];
+  if (neighborLan === undefined) {
+    throw new Error('tenant "neighbor" has no lan cable');
+  }
+  const usaLan = usa.collisionDomains["lan"];
+  if (usaLan === undefined) throw new Error('tenant "usa" has no lan cable');
+
+  const technitiumDns = (
+    name: keyof typeof secrets.technitium,
+    segment: typeof homeLan,
+    segmentNet: typeof secrets.networks.homeLan,
+  ) => {
+    const cfg = secrets.technitium[name];
+    const segNet = net.ipNet(segmentNet);
+    const segNum = name.replace("dns-", "");
+    const ipv4Dns = segNet.host(5).asIpv4().toString().split("/")[0]!;
+    const ipv4Gw = segNet.host(1).asIpv4().toString().split("/")[0]!;
+    const ipv6Dns = segNet.host(5).asIpv6().toString().split("/")[0]!;
+    const ipv6Gw = segNet.host(1).asIpv6().toString().split("/")[0]!;
+    const segmentJson = JSON.stringify(
+      {
+        name: segNum,
+        zone: { forward: cfg.forwardZone, reverseV4: "", reverseV6: "" },
+        ipv4: {
+          subnet: typeof segmentNet === "string"
+            ? segmentNet
+            : segmentNet.ipv4 ?? "",
+          dns: ipv4Dns,
+          dhcp: ipv4Dns,
+          gateway: ipv4Gw,
+          ...(cfg.dhcpRange ? { range: cfg.dhcpRange } : {}),
+        },
+        ipv6: { dns: ipv6Dns, dhcp: ipv6Dns, gateway: ipv6Gw },
+        ...(cfg.upstream ? { upstream: { ...cfg.upstream, dohPath: "" } } : {}),
+        staticRecords: cfg.staticRecords ?? [],
+        staticLeases: [],
+      },
+      null,
+      2,
+    );
+    return {
+      service: net.service(name, {
+        image: "technitium/dns-server:15.6.2",
+        env: {
+          DNS_SERVER_ADMIN_PASSWORD: cfg.adminPassword,
+          DNS_SERVER_DOMAIN: cfg.domain,
+          DNS_SERVER_LOCAL_END_POINTS: "0.0.0.0:53,[::]:53",
+          DNS_SERVER_WEB_SERVICE_HTTP_PORT: "5380",
+        },
+        volumes: [
+          { name: "data", mountPath: "/etc/dns" },
+          { name: "certs", mountPath: "/certs", readOnly: true },
+        ],
+        sidecars: [
+          {
+            name: "configurator",
+            image: "denoland/deno:alpine",
+            cmd: [
+              "run",
+              "--allow-net",
+              "--allow-read=/config",
+              "--allow-env=ADMIN_PASSWORD,API_TOKEN",
+              "/scripts/configure.ts",
+            ],
+            env: {
+              ADMIN_PASSWORD: cfg.adminPassword,
+            },
+            files: [
+              {
+                path: "/config/segment.json",
+                content: segmentJson.split("\n"),
+                mode: "644",
+              },
+            ],
+          },
+        ],
+      }),
+      legs: [
+        {
+          l2Segment: controlPlane,
+          name: cfg.ingressHost,
+          metric: 200,
+        },
+        {
+          l2Segment: segment,
+          ipaddrs: segNet.host(5).ipaddrs(),
+          metric: 100,
+          routes: [
+            { dst: net.ipNet("0.0.0.0/0"), via: segNet.host(1).asIpv4() },
+            { dst: net.ipNet("::/0"), via: segNet.host(1).asIpv6() },
+          ],
+        },
+      ],
+    };
+  };
 
   net.createPlatform(secrets.names.platform, {
     controlPlane: {
       routingDomains: [cpRoute],
-      collisionDomain: net.collisionDomain("control-plane"),
+      collisionDomain: controlPlane,
       hosts: [chassisSsh],
       ipaddrs: net.ipNet(secrets.networks.controlPlane).host(1).ipaddrs(),
       ifaces: [{ host: chassisSsh, iface: secrets.ifaces.controlPlane }],
@@ -326,6 +424,10 @@ CMD ["-conf", "/etc/coredns/Corefile"]
         }),
         role: "dns",
       },
+      technitiumDns("dns-128", homeLan, secrets.networks.homeLan),
+      technitiumDns("dns-129", homeDmz, secrets.networks.homeDmz),
+      technitiumDns("dns-130", neighborLan, secrets.networks.neighborLan),
+      technitiumDns("dns-131", usaLan, secrets.networks.usaLan),
     ],
     egress: [
       {

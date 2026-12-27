@@ -72,6 +72,8 @@ import {
   resolveOvnRouterOptions,
   type Resolver,
   type Router,
+  type RouterEndpointRoute,
+  type RouterEndpointService,
   type RoutingDomain,
   type RoutingDomainRoute,
   type SecurityGroup,
@@ -246,19 +248,57 @@ class PlatformImpl implements Platform {
     // doesn't set controlPlane.resolver (2026-09-19). Identified by ROLE,
     // not by the built-in's service name, so a custom DNS service works.
     const corednsNameservers: Addr[] = [];
+    const extraLegs: Array<{
+      readonly segment: CollisionDomain;
+      readonly service: Service;
+      readonly ipaddrs: readonly Addr[];
+      readonly routes?: readonly RouterEndpointRoute[];
+      readonly metric?: number;
+      readonly resolver?: Resolver;
+      readonly publish?: readonly Publish[];
+    }> = [];
     const controlPlaneLeg = (
       ep: EndpointBuilder,
-    ): Omit<OvnRouterEndpointSpec, "kind"> => ({
-      l2Segment: cp.collisionDomain,
-      ipaddrs,
-      ...(cp.ifaces ? { ifaces: cp.ifaces } : {}),
-      // Author admin NICs + built-ins, one attachment path. The platform
-      // does the attachTo() itself and injects itself into each publish.
-      ...(attached.length > 0
-        ? {
-          services: attached.map((spec) => {
-            const addrs = spec.ipaddrs
-              ? toAddrs(spec.ipaddrs)
+    ): Omit<OvnRouterEndpointSpec, "kind"> => {
+      const cpServices: Extract<
+        RouterEndpointService,
+        { kind: "service.attach" }
+      >[] = [];
+      for (const spec of attached) {
+        const localPrefix = "ofab-";
+        const image = spec.service.image.startsWith(localPrefix) &&
+            !spec.service.image.startsWith(
+              `${localPrefix}${this.name}-`,
+            )
+          ? `${localPrefix}${this.name}-${
+            spec.service.image.slice(localPrefix.length)
+          }`
+          : spec.service.image;
+        const service: Service = {
+          ...spec.service,
+          name: `cp-${this.name}-${spec.service.name}`,
+          image,
+          endpointRefs: [],
+        };
+
+        const legs = spec.legs && spec.legs.length > 0 ? spec.legs : [{
+          l2Segment: cp.collisionDomain,
+          ...(spec.ipaddrs ? { ipaddrs: spec.ipaddrs } : {}),
+          ...(spec.routes ? { routes: spec.routes } : {}),
+        }];
+
+        for (const leg of legs) {
+          const isControlPlane = leg.l2Segment === undefined ||
+            leg.l2Segment === cp.collisionDomain;
+          const legPublish = leg.name
+            ? [this.publish({ host: leg.name, via: "direct", tls: "auto" })]
+            : (isControlPlane && spec.publish
+              ? [this.publish(spec.publish)]
+              : undefined);
+
+          if (isControlPlane) {
+            const addrs = leg.ipaddrs
+              ? toAddrs(leg.ipaddrs)
               : spec.role === "dns"
               ? cpNet.host(DNS_HOST).ipaddrs()
               : allocateAddrs();
@@ -267,38 +307,39 @@ class PlatformImpl implements Platform {
                 if (a.is_ipv4()) corednsNameservers.push(a);
               }
             }
-            // Platform-scoped identity: the IR node id and docker
-            // container both derive from the service name, so `cp-<platform>-`
-            // makes `docker ps` show which platform owns it. Local image
-            // tags get the same scope; upstream images are left alone. The
-            // topology's original Service handle is not mutated, and the
-            // clone records its own endpointRefs.
-            const localPrefix = "ofab-";
-            const image = spec.service.image.startsWith(localPrefix) &&
-                !spec.service.image.startsWith(
-                  `${localPrefix}${this.name}-`,
-                )
-              ? `${localPrefix}${this.name}-${
-                spec.service.image.slice(localPrefix.length)
-              }`
-              : spec.service.image;
-            const service: Service = {
-              ...spec.service,
-              name: `cp-${this.name}-${spec.service.name}`,
-              image,
-              endpointRefs: [],
-            };
-            return ep.attachTo(service, {
+            cpServices.push(ep.attachTo(service, {
               ipaddrs: addrs,
-              ...(spec.routes ? { routes: spec.routes } : {}),
-              ...(spec.publish
-                ? { publish: [this.publish(spec.publish)] }
-                : {}),
+              ...(leg.routes ? { routes: leg.routes } : {}),
+              ...(leg.metric !== undefined ? { metric: leg.metric } : {}),
+              ...(leg.resolver ? { resolver: leg.resolver } : {}),
+              ...(legPublish ? { publish: legPublish } : {}),
+            }));
+          } else {
+            if (!leg.ipaddrs || leg.ipaddrs.length === 0) {
+              throw new Error(
+                `platform "${this.name}" service "${spec.service.name}": ` +
+                  `leg on "${leg.l2Segment.name}" requires ipaddrs`,
+              );
+            }
+            extraLegs.push({
+              segment: leg.l2Segment,
+              service,
+              ipaddrs: toAddrs(leg.ipaddrs),
+              ...(leg.routes ? { routes: leg.routes } : {}),
+              ...(leg.metric !== undefined ? { metric: leg.metric } : {}),
+              ...(leg.resolver ? { resolver: leg.resolver } : {}),
+              ...(legPublish ? { publish: legPublish } : {}),
             });
-          }),
+          }
         }
-        : {}),
-    });
+      }
+      return {
+        l2Segment: cp.collisionDomain,
+        ipaddrs,
+        ...(cp.ifaces ? { ifaces: cp.ifaces } : {}),
+        ...(cpServices.length > 0 ? { services: cpServices } : {}),
+      };
+    };
     // The router NAME is inferred from the platform name. It lands in the
     // network's router set because the platform defines it THROUGH the
     // network reference it was created with — nothing to report.
@@ -310,6 +351,17 @@ class PlatformImpl implements Platform {
         ...this.#egress.map((input) => router.ovnRouterEndpoint(input)),
       ],
     }));
+    for (const leg of extraLegs) {
+      this.#netRef.attachServiceToSegment(
+        leg.segment,
+        leg.service,
+        leg.ipaddrs,
+        leg.routes,
+        leg.metric,
+        leg.resolver,
+        leg.publish,
+      );
+    }
     // After the services: they keep the addresses they had without it. The
     // topology's routers all exist by now (initialize runs after its callback).
     for (const segment of cp.ingress ?? []) {
@@ -645,6 +697,62 @@ export class NetworkBuilder implements RouterEndpointContext {
   /** @internal — createPlatform's `ingress`: the router that is `segment`'s
    * gateway gets a leg on the control plane, masquerading `segment` out of
    * it. Its gateway port, because OVN only does NAT on one. */
+  attachServiceToSegment(
+    segment: CollisionDomain,
+    service: Service,
+    ipaddrs: readonly Addr[],
+    routes?: readonly RouterEndpointRoute[],
+    metric?: number,
+    resolver?: Resolver,
+    publish?: readonly Publish[],
+  ): void {
+    const matches: { router: Router; index: number }[] = [];
+    for (const router of this.routersByName.values()) {
+      router.endpoints.forEach((endpoint, index) => {
+        if (endpoint.l2Segment === segment) {
+          matches.push({ router, index });
+        }
+      });
+    }
+    if (matches.length !== 1) {
+      throw new Error(
+        `platform service "${service.name}": segment "${segment.name}" needs ` +
+          `exactly one router endpoint, found ${matches.length}`,
+      );
+    }
+    const { router, index } = matches[0]!;
+    const endpoint = router.endpoints[index]!;
+    const attachment = {
+      kind: "service.attach" as const,
+      srvRef: service,
+      ipaddrs,
+      ...(routes ? { routes } : {}),
+      ...(metric !== undefined ? { metric } : {}),
+      ...(resolver ? { resolver } : {}),
+      endpoint,
+      ...(publish
+        ? {
+          publish: publish.map((item) => ({
+            ...item,
+            endpoint,
+            service,
+          })),
+        }
+        : {}),
+    };
+    service.endpointRefs.push(attachment);
+    const updatedEndpoint: OvnRouterEndpoint = {
+      ...endpoint,
+      services: [...(endpoint.services ?? []), attachment],
+    };
+    const updatedEndpoints = [...router.endpoints];
+    updatedEndpoints[index] = updatedEndpoint;
+    this.routersByName.set(router.name, {
+      ...router,
+      endpoints: updatedEndpoints,
+    });
+  }
+
   addPlatformIngressLeg(
     platformRouter: string,
     segment: CollisionDomain,
