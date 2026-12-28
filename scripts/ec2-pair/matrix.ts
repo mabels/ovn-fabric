@@ -169,6 +169,10 @@ run ip netns exec ns-1129 ping -c 3 -W 2 192.168.129.1
 run ip netns exec ns-1129 dig @10.43.0.10 www.geo.de
 run ip netns exec ns-1129 curl -fsS --max-time 15 -o /dev/null -w 'ns-1129-https=%{http_code}\\n' https://www.google.com/
 
+dhcp_check() {
+  ip netns exec "$1" dhcpcd -T -4 -t 15 "$2" | tee /dev/stderr | grep -qE "^new_ip_address=.?192\\.168\\.$3\\."
+}
+
 for vlan in 1128 1129 1130; do
   octet=$((vlan - 1000))
   ns="ns-$vlan"
@@ -179,7 +183,7 @@ for vlan in 1128 1129 1130; do
   echo "=== $ns (192.168.$octet.0/24)"
   run ip netns exec "$ns" dig +time=5 +tries=2 "@192.168.$octet.5" www.geo.de
   dev=$(ip netns exec "$ns" ip -o link show | awk -F': ' '$2 != "lo" { sub(/@.*/, "", $2); print $2; exit }')
-  run sh -c "ip netns exec '$ns' dhcpcd -T -4 -t 15 '$dev' | tee /dev/stderr | grep -qE \"^new_ip_address='?192\\.168\\.$octet\\.\""
+  run dhcp_check "$ns" "$dev" "$octet"
 done
 exit "$fail"
 `;
