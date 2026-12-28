@@ -39,3 +39,4 @@ export {
 // `--runtime key=val` arguments (src/runtime.ts). setRuntimeArgs() is for
 // whoever loads a topology, e.g. a test of a parameterised config.
 export { type Runtime, runtime, setRuntimeArgs } from "./runtime.ts";
+export { technitiumConfigureScript } from "./plugins/technitium/configure-script.ts";

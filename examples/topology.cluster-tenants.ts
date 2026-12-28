@@ -19,6 +19,7 @@ import {
   dnsRecordsFor,
   IPv4,
   runtime,
+  technitiumConfigureScript,
   transitNetwork,
 } from "../src/mod.ts";
 import { type SecretsModule, transitBlocks } from "../src/secret-types.ts";
@@ -284,10 +285,6 @@ export const network = defineNetwork(secrets.names.network, (net) => {
   }
   const usaLan = usa.collisionDomains["lan"];
   if (usaLan === undefined) throw new Error('tenant "usa" has no lan cable');
-
-  const technitiumConfigureScript = Deno.readTextFileSync(
-    new URL("./technitium-configure.ts", import.meta.url),
-  ).split("\n");
 
   const technitiumDns = (
     name: keyof typeof secrets.technitium,
