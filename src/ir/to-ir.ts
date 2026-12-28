@@ -113,6 +113,7 @@ export function toIR(network: NetworkDefinition): Record<string, IRNode> {
         dstsByDomain,
         addrs,
         network.platformControlPlane,
+        network.macAllocator,
       );
       nodes[node.id] = node;
     }
@@ -153,6 +154,7 @@ export function toIR(network: NetworkDefinition): Record<string, IRNode> {
         network.allRouters,
         routeNodes,
         addrs,
+        network.macAllocator,
       );
       nodes[node.id] = node;
     }
@@ -228,12 +230,17 @@ export function toIR(network: NetworkDefinition): Record<string, IRNode> {
       // the same router, so they need different short ids.
       const shortId = vethShortId(`veth-krn-${node.key.name}-wan`);
       const mac = entry.iface.mac ??
-        macFromName(`${node.key.name}-${node.key.side}`);
+        (network.macAllocator
+          ? network.macAllocator({
+            kind: "vlan",
+            name: `${node.key.name}-${node.key.side}`,
+          })
+          : macFromName(`${node.key.name}-${node.key.side}`));
       domain.addInterface({
         kind: "veth",
         ifaceName: `veth-krn-${shortId}`,
         peerName: `veth-ovn-${shortId}`,
-        mac,
+        ...(mac !== undefined ? { mac } : {}),
       }, host);
       return {
         host: entry.host,
@@ -243,7 +250,7 @@ export function toIR(network: NetworkDefinition): Record<string, IRNode> {
           ifaceName: `veth-krn-${shortId}`,
           peerName: `veth-ovn-${shortId}`,
           shortName: shortId,
-          mac,
+          ...(mac !== undefined ? { mac } : {}),
         },
       };
     });

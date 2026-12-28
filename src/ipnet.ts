@@ -243,6 +243,15 @@ export class Addr {
     return this.family === "ipv4" ? IPv4.from(out) : IPv6.from(out);
   }
 
+  /** Bare IP address without prefix (only for a pinned address). */
+  to_s(): string {
+    const p = this.pinned();
+    if (p === undefined) {
+      throw new Error(`${this.toString()}: cannot format unpinned address`);
+    }
+    return p.to_s();
+  }
+
   /** For messages and the graph: the number when pinned, else the net. */
   toString(): string {
     return this.pinned()?.to_string() ?? `${this.network().to_string()}#auto`;

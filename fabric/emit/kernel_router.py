@@ -396,7 +396,7 @@ def _emit_kernel_router_owner(
                     kernel_netns.add_link(
                         dev,
                         "veth",
-                        mac=iface.mac or addrs.mac(side_node.data.ipaddrs, iface.ifaceName),
+                        mac=iface.mac,
                         root_leg=root_leg,
                         bridge=bridge,
                     ),
@@ -407,7 +407,7 @@ def _emit_kernel_router_owner(
                 # in another netns); always run — the primitive's move is
                 # conditional in the root ns and up is idempotent.
                 side_unit.ovn(
-                    kernel_netns.add_link(dev, "physical"),
+                    kernel_netns.add_link(dev, "physical", mac=iface.mac),
                     parent=netns_var,
                     decide=Decide.always,
                 )

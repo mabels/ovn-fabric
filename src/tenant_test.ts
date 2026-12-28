@@ -340,7 +340,7 @@ Deno.test("logical IR: core legs are allocated, nothing counts in TypeScript", (
     net: "ipnet:ls:internet-core",
     owner: lrp.id,
   }]);
-  assertEquals(lrp.data.mac, undefined); // derived by the runtime
+  assertEquals(lrp.data.mac, "02:ee:20:70:a4:42"); // allocated by default TS macAllocator
   const net = nodes["ipnet:ls:internet-core"];
   assertEquals(net?.kind, "ip.net");
 });

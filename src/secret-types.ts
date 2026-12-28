@@ -138,8 +138,13 @@ export interface Secrets extends Context {
   };
   /** usa-vpn-geo-vpn's WireGuard config, as the gateway takes it. */
   readonly geoVpn: WireguardInterfaceConfig;
-  /** The platform's DNS zone and the ACME account's email. */
-  readonly domain: { readonly zone: string; readonly acmeEmail: string };
+  /** The platform's DNS zone, Cloudflare API token, and ACME settings. */
+  readonly domain: {
+    readonly zone: string;
+    readonly acmeEmail: string;
+    readonly acmeDirectory: string;
+    readonly cloudflareToken: string;
+  };
   /** Per-segment Technitium DNS/DHCP configuration. */
   readonly technitium: Readonly<
     Record<TechnitiumSegmentName, TechnitiumSegmentSecrets>

@@ -664,7 +664,17 @@ class RunTest(unittest.TestCase):
         is only known at run time (desired_rawir cannot predict it)."""
         live = desired_rawir(plan_operations(NODES, CENTRAL)).nodes
         port = "ovn.lrp:router-home|lrp-router-home-left"
-        live[port] = {"id": port, "kind": "ovn.lrp"}
+        live[port] = {
+            "id": port,
+            "kind": "ovn.lrp",
+            "name": "lrp-router-home-left",
+            "mac": "00:00:00:00:01:01",
+            "networks": ["192.168.1.1/24"],
+            "routerRef": "ovn.lr:router-home",
+            "externalIds": {},
+            "ipv6RaConfigs": {},
+            "gatewayChassis": [],
+        }
         return live
 
     def test_what_is_there_is_left_alone_only_reads_run(self) -> None:

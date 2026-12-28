@@ -221,6 +221,7 @@ Deno.test("kernelRouterSideToIR: right carries the WAN ifaces, transit ovn.ls ca
         kind: "vlan",
         vlanParent: { kind: "physical", name: "eth0" },
         vlanId: 2280,
+        mac: "02:b7:73:ee:e1:e7",
       },
     },
   ]);
@@ -248,6 +249,7 @@ Deno.test("kernelRouterSideToIR: right carries the WAN ifaces, transit ovn.ls ca
         ifaceName: "veth-krn-router-wan",
         peerName: "veth-ovn-router-wan",
         shortName: shortId,
+        mac: "02:98:ce:f9:97:c7",
       },
     },
   ]);
@@ -2086,7 +2088,7 @@ Deno.test("net.service + ep.attachTo -> kernel.service node + endpoint serviceRe
       {
         service: "kernel.app.container:dns",
         name: "seg-a",
-        // The NIC's MAC is folded from its own address (192.168.1.53).
+        mac: "02:ba:6c:f1:02:77",
         ipaddrs: ["192.168.1.53/24"],
       },
     ],
@@ -2744,6 +2746,7 @@ Deno.test("multiple services attached across endpoints -> one service node each"
       {
         service: "kernel.app.container:dns-128",
         name: "home-v2",
+        mac: "02:95:36:f5:06:ef",
         ipaddrs: ["192.168.128.5/24"],
       },
     ],

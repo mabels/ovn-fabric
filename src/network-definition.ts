@@ -7,6 +7,7 @@ import type { CollisionDomain } from "./types.ts";
 import type {
   Host,
   KernelRouter,
+  MacAllocator,
   OvnClusterOptions,
   Resolver,
   Router,
@@ -63,4 +64,7 @@ export interface NetworkDefinition {
     readonly collisionDomain: CollisionDomain;
     readonly resolver?: Resolver;
   };
+  /** Network-level MAC allocator (set via `net.macAllocator(...)`, defaults
+   * to `macFromName(input.name)`). */
+  readonly macAllocator?: MacAllocator;
 }

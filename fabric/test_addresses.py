@@ -12,8 +12,6 @@ from .addresses import (
     AllocationRequest,
     allocate,
     live_view,
-    mac_from_name,
-    mac_from_v4,
 )
 from .ir_fixture import LRP_BACKBONE, LRP_HOME, NODES
 
@@ -158,19 +156,6 @@ class AddressesTest(unittest.TestCase):
 
     def test_an_address_that_is_not_the_fabric_s_stays_as_written(self) -> None:
         self.assertEqual(self.addrs.ref("1.1.1.1"), "1.1.1.1")
-
-    def test_the_mac_folds_the_resolved_ipv4(self) -> None:
-        ips = self.lrps[LRP_BACKBONE].data.addresses
-        self.assertEqual(self.addrs.mac(ips, "x"), "00:00:ac:16:00:01")
-
-
-class MacTest(unittest.TestCase):
-    def test_from_v4(self) -> None:
-        self.assertEqual(mac_from_v4("192.168.128.2/24"), "00:00:c0:a8:80:02")
-
-    def test_from_name_matches_the_typescript_side(self) -> None:
-        # src/addressing.ts macFromName("internet-cable-starlink")
-        self.assertEqual(mac_from_name("internet-cable-starlink"), "02:5f:6d:c0:99:7b")
 
 
 if __name__ == "__main__":

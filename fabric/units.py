@@ -171,11 +171,25 @@ def _dump_symlink_netns(operation: SymlinkNetnsOperation) -> g.SymlinkNetnsStep:
 
 
 def _load_directory(step: g.DirectoryStep, host: str) -> Operation:
-    return DirectoryPrimitive(host, step.path, owned=bool(step.owned))
+    return DirectoryPrimitive(
+        host,
+        step.path,
+        owned=bool(step.owned),
+        user=step.user,
+        group=step.group,
+        mode=step.mode,
+    )
 
 
 def _dump_directory(operation: DirectoryPrimitive) -> g.DirectoryStep:
-    return g.DirectoryStep(kind="Directory", path=operation.path, owned=operation.owned or None)
+    return g.DirectoryStep(
+        kind="Directory",
+        path=operation.path,
+        owned=operation.owned or None,
+        user=operation.user,
+        group=operation.group,
+        mode=operation.mode,
+    )
 
 
 def _load_chmod(step: g.ChmodStep, host: str) -> Operation:

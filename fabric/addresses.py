@@ -228,10 +228,21 @@ class Addresses:
         prefixes: Mapping[str, Mapping[str, IPAddress]],
         numbers: Mapping[str, Mapping[str, Mapping[str, int]]],
         origin: Mapping[str, Mapping[str, str]] | None = None,
+        vlans: Mapping[str, int] | None = None,
     ) -> None:
         self._prefixes = prefixes  # net id -> family -> prefix
         self._numbers = numbers  # net id -> owner -> family -> host number
         self._origin = origin or {}  # net id -> owner -> "live" | "remembered" | "new"
+        self._vlans = vlans or {}  # net id -> vlanId (0 when untagged)
+
+    def by_owner(self, owner: str, family: str) -> str | None:
+        """Resolve an allocated host IP (bare, no /prefix) by LogicalIP owner + family."""
+        for net_id, owners in self._numbers.items():
+            fams = owners.get(owner)
+            if fams is None or family not in fams:
+                continue
+            return str(self.address(net_id, owner, family).to_string()).split("/", 1)[0]
+        return None
 
     @classmethod
     def resolve(
@@ -303,7 +314,15 @@ class Addresses:
             net_id: {owner: how(net_id, owner) for owner in owners}
             for net_id, owners in names.items()
         }
-        return cls(prefixes, numbers, origin)
+        vlans: dict[str, int] = {}
+        for node in nodes:
+            if node.kind == "ovn.ls":
+                for value in _walk(getattr(node, "data", None)):
+                    vid = getattr(value, "vlanId", None)
+                    if isinstance(vid, int):
+                        vlans.setdefault(f"ipnet:ls:{node.key.name}", vid)
+                        break
+        return cls(prefixes, numbers, origin, vlans)
 
     def placed(self) -> LiveNumbers:
         """net id -> owner -> family -> number, for every name the runtime
@@ -369,14 +388,6 @@ class Addresses:
     def net(self, net_id: str, family: str) -> str:
         return str(self._prefixes[net_id][family].to_string())
 
-    def mac(self, ips: Sequence[pt.LogicalIP] | None, name: str) -> str:
-        """The fold of the first resolved IPv4 (`00:00:<ipv4 hex>`), else a
-        locally-administered MAC hashed from `name` (ADR 0011 §5)."""
-        for ip in ips or []:
-            if "ipv4" in _families(ip, self._prefixes[ip.net]):
-                return mac_from_v4(str(self.address(ip.net, ip.owner, "ipv4").to_s()))
-        return mac_from_name(name)
-
 
 def _families(ip: pt.LogicalIP, prefixes: Mapping[str, IPAddress]) -> tuple[str, ...]:
     if ip.families:
@@ -391,24 +402,6 @@ def _host_ref(ip: pt.LogicalIP, family: str) -> int | str | None:
         value: int | str | None = getattr(ip.host, family)
         return value
     return ip.host
-
-
-def mac_from_v4(address: str) -> str:
-    """192.168.128.2 -> 00:00:c0:a8:80:02 — unique per collision domain,
-    since two names never hold one number there at once."""
-    octets = [int(o) for o in address.split("/")[0].split(".")]
-    return "00:00:" + ":".join(f"{o:02x}" for o in octets)
-
-
-def mac_from_name(name: str) -> str:
-    """02:… from the 64-bit FNV-1a of `name` — the same as the TypeScript
-    side's macFromName (src/addressing.ts)."""
-    h = 0xCBF29CE484222325
-    for byte in name.encode():
-        h ^= byte
-        h = (h * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
-    hexed = f"{h:016x}"[:10]
-    return "02:" + ":".join(hexed[i : i + 2] for i in range(0, 10, 2))
 
 
 # -- the live view (ADR 0011 §3) --------------------------------------------

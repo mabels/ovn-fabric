@@ -1,6 +1,7 @@
 // src/ir/workloads.ts — Workloads: service references on endpoints, their NICs
 // and routes, container nodes, route metrics.
 
+import { macFromName } from "../addressing.ts";
 import type { NetworkDefinition } from "../define.ts";
 import { type Addr, prefixOf, toAddr, toAddrs } from "../ipnet.ts";
 import type { AddressIndex } from "../ir-addresses.ts";
@@ -12,6 +13,7 @@ import type {
 } from "../protocol.ts";
 import type {
   CollisionDomain,
+  MacAllocator,
   OvnRouterEndpoint,
   Resolver,
   Router,
@@ -118,7 +120,9 @@ export function resolveServiceRefs(
   dstsByDomain: ReadonlyMap<string, ReadonlySet<string>>,
   addrs: AddressIndex,
   platformCp?: PlatformControlPlaneResolver,
+  macAllocator?: MacAllocator,
 ): ServiceRef[] | undefined {
+  const alloc = macAllocator ?? ((input) => macFromName(input.name));
   const refs = (endpoint.services ?? []).filter((s) =>
     s.kind === "service.attach"
   );
@@ -186,15 +190,14 @@ export function resolveServiceRefs(
         nameservers[i] = v;
       });
     }
+    const mac = alloc({ kind: "workload", name: `${service}|${nic}` });
     return {
       service,
       // The in-container NIC name — resolved HERE (generator side), not by
       // the deployer: the segment name when it fits IFNAMSIZ, else the fnv1a
       // short form (shortIfaceName, same rule as every other short name).
       name: nic,
-      // No `mac`: the NIC's MAC is derived from its resolved address by the
-      // runtime (ADR 0011 §5) — still stable across the container being
-      // recreated, so the segment router's MAC_Binding survives.
+      ...(mac !== undefined ? { mac } : {}),
       ...(nicAddrs.length > 0
         ? { ipaddrs: addrs.own(nicAddrs, domain, owner) }
         : {}),

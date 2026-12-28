@@ -187,8 +187,15 @@ class HostPrimitive(CommandPrimitive):
 
     # -- OVS / host bindings --------------------------------------------
 
-    def make_dir(self, path: str) -> DirectoryPrimitive:
-        return DirectoryPrimitive(self.name, path)
+    def make_dir(
+        self,
+        path: str,
+        *,
+        user: int | None = None,
+        group: int | None = None,
+        mode: str | None = None,
+    ) -> DirectoryPrimitive:
+        return DirectoryPrimitive(self.name, path, user=user, group=group, mode=mode)
 
     def state_dir(self, path: str) -> DirectoryPrimitive:
         """A directory this deployer owns with its content (see

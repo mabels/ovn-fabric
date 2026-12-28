@@ -20,6 +20,7 @@ import type {
   SecurityEnable,
   SecurityGroup,
   Service,
+  ServiceDnsRecord,
   ServiceFile,
   ServiceSidecar,
   ServiceVolume,
@@ -185,6 +186,8 @@ export interface ServiceBuilder {
   volumes?: readonly ServiceVolume[];
   /** Sidecar containers sharing the container's network namespace and volumes. */
   sidecars?: readonly ServiceSidecar[];
+  /** DNS records (and optional TLS certs) managed for this service. */
+  dnsRecords?: readonly ServiceDnsRecord[];
   /** What it may do beyond Docker's defaults, e.g. ["TUN"] — see
    * Service.securityEnable. Default: nothing special. */
   securityEnable?: readonly SecurityEnable[];

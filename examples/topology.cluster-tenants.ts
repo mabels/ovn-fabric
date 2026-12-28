@@ -13,7 +13,14 @@
 // called there. Addresses follow ADR 0011: a router's own address is pinned
 // (`.host(1)`), a leg on a core is allocated by the runtime.
 
-import { defineNetwork, IPv4, runtime, transitNetwork } from "../src/mod.ts";
+import {
+  ControlPlaneAddress,
+  defineNetwork,
+  dnsRecordsFor,
+  IPv4,
+  runtime,
+  transitNetwork,
+} from "../src/mod.ts";
 import { type SecretsModule, transitBlocks } from "../src/secret-types.ts";
 import * as exampleSecrets from "./topology.cluster-tenants.secrets.ts";
 
@@ -257,11 +264,11 @@ export const network = defineNetwork(secrets.names.network, (net) => {
 
   const cloudflare = net.dnsProvider("cloudflare", {
     kind: "cloudflare",
-    token: "<<cloudflare-api-token>>",
+    token: secrets.domain.cloudflareToken,
   });
   const letsencryptProd = net.certIssuer("letsencrypt-prod", {
     kind: "acme",
-    directory: "https://acme-v02.api.letsencrypt.org/directory",
+    directory: secrets.domain.acmeDirectory,
     email: secrets.domain.acmeEmail,
     challenge: { kind: "dns-01" },
   });
@@ -278,6 +285,10 @@ export const network = defineNetwork(secrets.names.network, (net) => {
   const usaLan = usa.collisionDomains["lan"];
   if (usaLan === undefined) throw new Error('tenant "usa" has no lan cable');
 
+  const technitiumConfigureScript = Deno.readTextFileSync(
+    new URL("./technitium-configure.ts", import.meta.url),
+  ).split("\n");
+
   const technitiumDns = (
     name: keyof typeof secrets.technitium,
     segment: typeof homeLan,
@@ -286,14 +297,18 @@ export const network = defineNetwork(secrets.names.network, (net) => {
     const cfg = secrets.technitium[name];
     const segNet = net.ipNet(segmentNet);
     const segNum = name.replace("dns-", "");
-    const ipv4Dns = segNet.host(5).asIpv4().toString().split("/")[0]!;
-    const ipv4Gw = segNet.host(1).asIpv4().toString().split("/")[0]!;
-    const ipv6Dns = segNet.host(5).asIpv6().toString().split("/")[0]!;
-    const ipv6Gw = segNet.host(1).asIpv6().toString().split("/")[0]!;
+    const ipv4Dns = segNet.host(5).asIpv4().to_s();
+    const ipv4Gw = segNet.host(1).asIpv4().to_s();
+    const ipv6Dns = segNet.host(5).asIpv6().to_s();
+    const ipv6Gw = segNet.host(1).asIpv6().to_s();
     const segmentJson = JSON.stringify(
       {
         name: segNum,
-        zone: { forward: cfg.forwardZone, reverseV4: "", reverseV6: "" },
+        zone: {
+          forward: cfg.forwardZone,
+          reverseV4: segNet.ipv4?.dns_reverse() ?? "",
+          reverseV6: segNet.ipv6?.dns_reverse() ?? "",
+        },
         ipv4: {
           subnet: typeof segmentNet === "string"
             ? segmentNet
@@ -319,11 +334,23 @@ export const network = defineNetwork(secrets.names.network, (net) => {
           DNS_SERVER_DOMAIN: cfg.domain,
           DNS_SERVER_LOCAL_END_POINTS: "0.0.0.0:53,[::]:53",
           DNS_SERVER_WEB_SERVICE_HTTP_PORT: "5380",
+          DNS_SERVER_WEB_SERVICE_ENABLE_HTTPS: "true",
+          DNS_SERVER_WEB_SERVICE_HTTPS_PORT: "443",
+          DNS_SERVER_WEB_SERVICE_USE_SELF_SIGNED_CERT: "true",
+          DNS_SERVER_WEB_SERVICE_TLS_CERTIFICATE_PATH: "/certs/cert.pfx",
         },
         volumes: [
           { name: "data", mountPath: "/etc/dns" },
-          { name: "certs", mountPath: "/certs", readOnly: true },
         ],
+        dnsRecords: dnsRecordsFor({
+          fqdn: cfg.ingressHost,
+          ips: ControlPlaneAddress,
+          dnsProvider: cloudflare,
+          certProvider: {
+            issuer: letsencryptProd,
+            opts: { type: "Pfx", path: "/certs" },
+          },
+        }),
         sidecars: [
           {
             name: "configurator",
@@ -331,17 +358,25 @@ export const network = defineNetwork(secrets.names.network, (net) => {
             cmd: [
               "run",
               "--allow-net",
-              "--allow-read=/config",
+              "--allow-read=/config,/certs",
               "--allow-env=ADMIN_PASSWORD,API_TOKEN",
               "/scripts/configure.ts",
             ],
             env: {
               ADMIN_PASSWORD: cfg.adminPassword,
             },
+            volumes: [
+              { name: "certs", mountPath: "/certs", readOnly: true },
+            ],
             files: [
               {
                 path: "/config/segment.json",
                 content: segmentJson.split("\n"),
+                mode: "644",
+              },
+              {
+                path: "/scripts/configure.ts",
+                content: technitiumConfigureScript,
                 mode: "644",
               },
             ],
@@ -379,14 +414,8 @@ export const network = defineNetwork(secrets.names.network, (net) => {
       // dmz into it.
       ingress: [homeDmz],
     },
-    zones: [
-      {
-        zones: [secrets.domain.zone],
-        dnsProvider: cloudflare,
-        certIssuer: letsencryptProd,
-      },
-    ],
     services: [
+      /*
       {
         service: net.service("platform.dns", {
           image: "ofab-coredns:netdebug",
@@ -424,6 +453,7 @@ CMD ["-conf", "/etc/coredns/Corefile"]
         }),
         role: "dns",
       },
+      */
       technitiumDns("dns-128", homeLan, secrets.networks.homeLan),
       technitiumDns("dns-129", homeDmz, secrets.networks.homeDmz),
       technitiumDns("dns-130", neighborLan, secrets.networks.neighborLan),

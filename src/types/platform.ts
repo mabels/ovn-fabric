@@ -75,6 +75,13 @@ export interface PlatformZone {
  * here adds the id (and its options type to cfgPlatformSvc). */
 export interface PlatformServiceOptions {
   readonly dns: PlatformServiceCoreDns;
+  /** verinom (veri + nom) — the built-in external-dns + ACME DNS-01 cert
+   * issuer service (`platform.verinom`). Started lazily only when at least
+   * one service declares `dnsRecords`. */
+  readonly verinom: {
+    readonly image?: string;
+    readonly ipaddrs?: readonly AddrLike[];
+  };
 }
 
 export type PlatformServiceId = keyof PlatformServiceOptions;
@@ -136,9 +143,32 @@ export interface PlatformControlPlane {
   readonly ingress?: readonly CollisionDomain[];
 }
 
+/** Partial Service + attachment overrides accepted by `pl.svc.dns(...)` and
+ * `pl.svc.verinom(...)` in `net.createPlatform(name, (pl) => ({ ... }))`. */
+export type PlatformServiceOverride =
+  & Partial<Omit<Service, "name" | "endpointRefs" | "cmd">>
+  & { readonly cmd?: readonly string[] | string }
+  & Partial<
+    Omit<PlatformServiceSpec, "service" | "role" | "merge" | "options">
+  >;
+
+/** Callback context passed to `net.createPlatform(name, (pl) => ({ ... }))`
+ * so topologies can override built-in platform services (image, build, env,
+ * files, volumes, ipaddrs, etc.) while keeping their generated config. */
+export interface PlatformContext {
+  readonly svc: {
+    readonly dns: (
+      overrides?: PlatformServiceCoreDns & PlatformServiceOverride,
+    ) => PlatformServiceSpec;
+    readonly verinom: (
+      overrides?: PlatformServiceOptions["verinom"] & PlatformServiceOverride,
+    ) => PlatformServiceSpec;
+  };
+}
+
 export interface PlatformSpec {
   readonly controlPlane: PlatformControlPlane;
-  readonly zones: readonly PlatformZone[];
+  readonly zones?: readonly PlatformZone[];
   /** Admin NICs for the control-plane leg, given UP FRONT — the same specs
    * platform.addService(...) takes. Both are supported and ADDITIVE: use
    * this to declare the platform as one value, addService() to extend it
@@ -220,6 +250,14 @@ export interface PlatformServiceSpec {
    * used verbatim; nothing is merged. At most one service may claim a
    * role. */
   readonly role?: PlatformServiceId;
+  /** Built-in platform service override created by `pl.svc.dns(...)` /
+   * `pl.svc.verinom(...)`. When true, `PlatformImpl.initialize()` merges
+   * this spec on top of the generated built-in instead of replacing it
+   * verbatim. */
+  readonly merge?: boolean;
+  /** Built-in-specific options (e.g. CoreDNS `forwarders`/`zones`) carried
+   * alongside `merge: true` overrides. */
+  readonly options?: PlatformServiceOptions[PlatformServiceId];
   /** Omitted → ALLOCATED from the control-plane leg's network, starting at
    * host +10 and counting up (the k8s convention: .1 is the gateway, the
    * first workload lands at .10) — e.g. a 10.99.77.1/24 leg yields

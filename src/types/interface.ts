@@ -41,7 +41,21 @@ export type XdpMode =
 export interface PhysicalIface {
   readonly kind: "physical";
   readonly name: string;
+  /** Explicit MAC address for this interface. */
+  readonly mac?: string;
 }
+
+/** Input passed to `net.macAllocator(...)` when an interface has no explicit
+ * `mac` set. */
+export interface MacAllocatorInput {
+  readonly kind: "lrp" | "workload" | "kernel-router" | "vlan" | "physical";
+  readonly name: string;
+  readonly iface?: InterfaceKind;
+}
+
+/** Allocates a MAC address for an interface when no explicit `mac` is set.
+ * Returning `undefined` leaves the MAC unset (uses the system/kernel default). */
+export type MacAllocator = (input: MacAllocatorInput) => string | undefined;
 
 /** A NIC owned by OVS's userspace datapath via AF_XDP. `mode`/`nRxq` are
  * optional at the DSL level; `src/ir.ts` resolves them to

@@ -19,12 +19,17 @@ import type {
   ServiceBuilder,
 } from "./builders.ts";
 import type { NetworkDefinition } from "./network-definition.ts";
+import { macFromName } from "./addressing.ts";
+import { shortIfaceName } from "./ir/names.ts";
 import { defineService } from "./service.ts";
 import {
+  createPlatformContext,
   defaultPlatformServiceSetting,
+  mergePlatformService,
   PLATFORM_SERVICE_IDS,
   platformSvc,
   resolvePlatformService,
+  verinomPlatformService,
 } from "./platform-service.ts";
 import {
   buildKernelRouterEndpoint,
@@ -56,11 +61,13 @@ import {
   type KernelRouter,
   type KernelRouterSide,
   localHost,
+  type MacAllocator,
   type OvnClusterOptions,
   type OvnRouterEndpoint,
   type OvnRouterEndpointSpec,
   type OvnRouterOptions,
   type Platform,
+  type PlatformContext,
   type PlatformEgressSpec,
   type PlatformServiceId,
   type PlatformServiceOptions,
@@ -212,7 +219,19 @@ class PlatformImpl implements Platform {
     // its platform semantics (attachment/address allocation/resolver)
     // carry over. The Service itself is used verbatim.
     const claimedRoles = new Map<PlatformServiceId, string>();
+    const mergeOverrides = new Map<PlatformServiceId, PlatformServiceSpec>();
+    const userServices: PlatformServiceSpec[] = [];
     for (const spec of this.#services) {
+      if (spec.merge && spec.role !== undefined) {
+        if (mergeOverrides.has(spec.role)) {
+          throw new Error(
+            `platform "${this.name}": built-in "${spec.role}" overridden more than once`,
+          );
+        }
+        mergeOverrides.set(spec.role, spec);
+        continue;
+      }
+      userServices.push(spec);
       if (spec.role === undefined) continue;
       const existing = claimedRoles.get(spec.role);
       if (existing !== undefined) {
@@ -226,22 +245,74 @@ class PlatformImpl implements Platform {
     const builtIns: PlatformServiceSpec[] = [];
     for (const id of PLATFORM_SERVICE_IDS) {
       const setting = this.#platformServices[id];
+      const mergeOverride = mergeOverrides.get(id);
       if (claimedRoles.has(id)) {
-        if (setting !== undefined && setting !== platformSvc.IGNORE) {
+        if (
+          (setting !== undefined && setting !== platformSvc.IGNORE) ||
+          mergeOverride !== undefined
+        ) {
           throw new Error(
             `platform "${this.name}": role "${id}" is claimed by service ` +
               `"${claimedRoles.get(id)}" and also configured via ` +
-              `platformServices/cfgPlatformSvc`,
+              `platformServices/cfgPlatformSvc/pl.svc`,
           );
         }
         continue;
       }
-      const effective = setting ?? defaultPlatformServiceSetting(id);
+      const effective = setting ??
+        mergeOverride?.options ??
+        defaultPlatformServiceSetting(id);
       if (effective === platformSvc.IGNORE) continue;
       const resolved = resolvePlatformService(id, effective);
-      if (resolved) builtIns.push(resolved);
+      if (resolved) {
+        builtIns.push(
+          mergeOverride
+            ? mergePlatformService(resolved, mergeOverride)
+            : resolved,
+        );
+      }
     }
-    const attached = [...this.#services, ...builtIns];
+    const allDnsRecords = userServices.flatMap((s) =>
+      (s.service.dnsRecords ?? []).map((record) => ({
+        serviceName: `cp-${this.name}-${s.service.name}`,
+        record,
+      }))
+    );
+    const verinomSetting = this.#platformServices.verinom;
+    const verinomOverride = mergeOverrides.get("verinom");
+    let verinom: PlatformServiceSpec | undefined;
+    if (
+      !claimedRoles.has("verinom") &&
+      verinomSetting !== platformSvc.IGNORE
+    ) {
+      verinom = verinomPlatformService(this.name, allDnsRecords, {
+        cpIfaceName: shortIfaceName("", cp.collisionDomain.name),
+        cpFamilies: {
+          ipv4: ipaddrs.some((a) => a.is_ipv4()),
+          ipv6: ipaddrs.some((a) => !a.is_ipv4()),
+        },
+      });
+      if (verinom && verinomSetting !== undefined) {
+        verinom = mergePlatformService(verinom, {
+          service: {
+            name: verinom.service.name,
+            image: verinomSetting.image ?? "",
+            endpointRefs: [],
+          },
+          ...(verinomSetting.ipaddrs !== undefined
+            ? { ipaddrs: verinomSetting.ipaddrs }
+            : {}),
+        });
+      }
+      if (verinom && verinomOverride !== undefined) {
+        verinom = mergePlatformService(verinom, verinomOverride);
+      }
+    }
+    const attached = [
+      ...userServices,
+      ...builtIns,
+      ...(verinom ? [verinom] : []),
+    ];
     const allocateAddrs = (): Addr[] => cpNet.allocated().ipaddrs();
     // Captured while attaching: the DNS-role service's control-plane
     // address, which becomes the DEFAULT global resolver when the topology
@@ -411,6 +482,14 @@ export class NetworkBuilder implements RouterEndpointContext {
   private platformControlPlane:
     | { collisionDomain: CollisionDomain; resolver?: Resolver }
     | undefined;
+  private macAllocatorFn: MacAllocator = (input) => macFromName(input.name);
+
+  /** Override the network's default MAC allocator (used whenever an interface
+   * has no explicit `mac`). Return `undefined` to leave the MAC unset. */
+  macAllocator(fn: MacAllocator): this {
+    this.macAllocatorFn = fn;
+    return this;
+  }
   // Endpoint name → owning router. Endpoint names are the merge key across
   // the TS/Python boundary (EndpointBase.name, types.ts) AND the real
   // Logical_Router_Port names the deployer creates, which OVN treats as
@@ -630,14 +709,8 @@ export class NetworkBuilder implements RouterEndpointContext {
     return provider;
   }
 
-  /** Certificate issuer — NOT IMPLEMENTED YET (2026-09-16). Emits an error
-   * and returns a PLACEHOLDER instead of throwing: an unimplemented issuer
-   * must not abort loading a topology (nothing consumes the issuer yet —
-   * zones only reference it). */
+  /** Certificate issuer (e.g. ACME DNS-01), consumed by `platform.verinom`. */
   certIssuer(name: string, spec: CertIssuerSpec): CertIssuer {
-    console.error(
-      `net.certIssuer(): not implemented yet — using a placeholder for "${name}"`,
-    );
     return { name, spec };
   }
 
@@ -647,8 +720,14 @@ export class NetworkBuilder implements RouterEndpointContext {
    * `initialize` callback, where the platform's own router gets DEFINED),
    * everything above that (zones → provider/issuer resolution, ingress
    * config, IR emission) is still to come. */
-  createPlatform(name: string, spec: PlatformSpec): Platform {
-    const platform = new PlatformImpl(this, name, spec);
+  createPlatform(
+    name: string,
+    spec: PlatformSpec | ((pl: PlatformContext) => PlatformSpec),
+  ): Platform {
+    const resolved = typeof spec === "function"
+      ? spec(createPlatformContext())
+      : spec;
+    const platform = new PlatformImpl(this, name, resolved);
     this.platforms.push(platform);
     return platform;
   }
@@ -1100,6 +1179,7 @@ export class NetworkBuilder implements RouterEndpointContext {
       ...(this.platformControlPlane
         ? { platformControlPlane: this.platformControlPlane }
         : {}),
+      macAllocator: this.macAllocatorFn,
     };
   }
 }

@@ -10,12 +10,19 @@
 // Split out of types.ts so that file stays shape-only, and out of define.ts
 // so the built-in definitions don't grow inside the builder.
 
-import type {
-  PlatformServiceCoreDns,
-  PlatformServiceId,
-  PlatformServiceOptions,
-  PlatformServiceSpec,
-  Service,
+import { toAddr } from "./ipnet.ts";
+import {
+  type CertIssuer,
+  type DnsProvider,
+  isControlPlaneAddress,
+  type PlatformContext,
+  type PlatformServiceCoreDns,
+  type PlatformServiceId,
+  type PlatformServiceOptions,
+  type PlatformServiceOverride,
+  type PlatformServiceSpec,
+  type Service,
+  type ServiceDnsRecord,
 } from "./types.ts";
 
 /** A forwarder-less CoreDNS answers nothing, so the built-in ships with a
@@ -111,4 +118,305 @@ export function resolvePlatformService(
     default:
       return undefined;
   }
+}
+
+const DEFAULT_VERINOM_IMAGE = "ghcr.io/mabels/verinom:0.0.3";
+
+function splitFqdn(fqdn: string): { zone: string; name: string } {
+  const clean = fqdn.replace(/\.$/, "");
+  const parts = clean.split(".");
+  if (parts.length < 2) {
+    return { zone: `${clean}.`, name: "@" };
+  }
+  const zone = `${parts.slice(-2).join(".")}.`;
+  const name = parts.length === 2 ? "@" : parts.slice(0, -2).join(".");
+  return { zone, name };
+}
+
+// ── built-in: verinom (external-dns + ACME DNS-01 cert issuer) ────────
+// `verinom` (veri + nom — certified names) is the platform's built-in service
+// for external DNS record synchronization and ACME DNS-01 TLS certificate
+// issuance (`role: "verinom"`, `service: "platform.verinom"`).
+// Unlike `platform.dns`, it is started LAZILY: only instantiated when at least
+// one service declares `dnsRecords` (with a `dnsProvider` and optional
+// `certProvider`). Deduplicates providers and cert FQDNs so an A + AAAA pair
+// for the same FQDN only requests one certificate.
+export function verinomPlatformService(
+  ownerId: string,
+  records: readonly {
+    readonly serviceName: string;
+    readonly record: ServiceDnsRecord;
+  }[],
+  opts?: {
+    readonly cpIfaceName?: string;
+    readonly cpFamilies?: { readonly ipv4: boolean; readonly ipv6: boolean };
+  },
+): PlatformServiceSpec | undefined {
+  if (records.length === 0) return undefined;
+
+  const cpIface = opts?.cpIfaceName ?? "control-plane";
+  const providers = new Map<string, DnsProvider>();
+  const zoneRecords = new Map<
+    string,
+    {
+      provider: string;
+      entries: Array<
+        { name: string; type: string; value: string; ttl: number }
+      >;
+    }
+  >();
+  const certDomainsByProvider = new Map<string, Set<string>>();
+  let acmeIssuer: CertIssuer | undefined;
+
+  for (const { serviceName, record: rec } of records) {
+    let value: string;
+    if (rec.type === "CNAME") {
+      value = rec.target;
+    } else if (isControlPlaneAddress(rec.ip)) {
+      const family = rec.type === "A" ? "ipv4" : "ipv6";
+      if (opts?.cpFamilies && !opts.cpFamilies[family]) {
+        continue;
+      }
+      value =
+        `{{addr:kernel.app.container:${serviceName}|nic:${cpIface}:${family}}}`;
+    } else {
+      value = toAddr(rec.ip).to_s();
+    }
+    providers.set(rec.dnsProvider.name, rec.dnsProvider);
+    const { zone, name } = splitFqdn(rec.fqdn);
+    const zoneKey = `${rec.dnsProvider.name}|${zone}`;
+    let bucket = zoneRecords.get(zoneKey);
+    if (!bucket) {
+      bucket = { provider: rec.dnsProvider.name, entries: [] };
+      zoneRecords.set(zoneKey, bucket);
+    }
+    bucket.entries.push({
+      name,
+      type: rec.type,
+      value,
+      ttl: rec.ttl ?? 300,
+    });
+
+    if (rec.certProvider) {
+      if (!acmeIssuer) acmeIssuer = rec.certProvider.issuer;
+      let set = certDomainsByProvider.get(rec.dnsProvider.name);
+      if (!set) {
+        set = new Set<string>();
+        certDomainsByProvider.set(rec.dnsProvider.name, set);
+      }
+      set.add(rec.fqdn.replace(/\.$/, ""));
+    }
+  }
+
+  if (zoneRecords.size === 0) return undefined;
+
+  const q = (s: string): string => JSON.stringify(s);
+  const lines: string[] = [
+    `owner_id: ${q(ownerId)}`,
+    'sync_interval: "1m"',
+    'storage_dir: "/var/lib/verinom/certmagic"',
+    'export_dir: "/var/lib/verinom/certs"',
+  ];
+  if (acmeIssuer) {
+    lines.push("acme:");
+    if (acmeIssuer.spec.email) {
+      lines.push(`  email: ${q(acmeIssuer.spec.email)}`);
+    }
+    lines.push(`  ca: ${q(acmeIssuer.spec.directory)}`);
+    lines.push("  agreed: true");
+  }
+  lines.push("providers:");
+  for (const [pName, prov] of providers) {
+    lines.push(`  ${q(pName)}:`);
+    lines.push(`    type: ${q(prov.spec.kind)}`);
+    if (prov.spec.kind === "cloudflare") {
+      lines.push(`    api_token: ${q(prov.spec.token)}`);
+    }
+  }
+  lines.push("zones:");
+  for (const [zoneKey, bucket] of zoneRecords) {
+    const zone = zoneKey.split("|", 2)[1]!;
+    lines.push(`  - zone: ${q(zone)}`);
+    lines.push(`    provider: ${q(bucket.provider)}`);
+    lines.push("    records:");
+    for (const e of bucket.entries) {
+      lines.push(`      - name: ${q(e.name)}`);
+      lines.push(`        type: ${q(e.type)}`);
+      lines.push(`        value: ${q(e.value)}`);
+      lines.push(`        ttl: ${q(`${e.ttl}s`)}`);
+    }
+  }
+  if (certDomainsByProvider.size > 0) {
+    lines.push("certificates:");
+    for (const [pName, domains] of certDomainsByProvider) {
+      lines.push(`  - provider: ${q(pName)}`);
+      lines.push("    domains:");
+      for (const d of [...domains].sort()) {
+        lines.push(`      - ${q(d)}`);
+      }
+    }
+  }
+
+  return {
+    service: {
+      name: "platform.verinom",
+      image: DEFAULT_VERINOM_IMAGE,
+      cmd: ["-config", "/etc/verinom/verinom.yaml"],
+      files: [{
+        path: "/etc/verinom/verinom.yaml",
+        content: lines,
+        mode: "600",
+      }],
+      volumes: [
+        {
+          name: "certmagic",
+          mountPath: "/var/lib/verinom/certmagic",
+        },
+        {
+          name: "certs",
+          mountPath: "/var/lib/verinom/certs",
+          hostPath: "/var/lib/ovn-fabric/certs",
+        },
+      ],
+      endpointRefs: [],
+    },
+    role: "verinom",
+  };
+}
+
+function mergeByKey<T>(
+  base: readonly T[] | undefined,
+  override: readonly T[] | undefined,
+  key: (item: T) => string,
+): readonly T[] | undefined {
+  if (!override || override.length === 0) return base;
+  if (!base || base.length === 0) return override;
+  const out = [...base];
+  for (const item of override) {
+    const k = key(item);
+    const idx = out.findIndex((b) => key(b) === k);
+    if (idx >= 0) {
+      out[idx] = item;
+    } else {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+/** Merge a `pl.svc.<role>(overrides)` spec on top of a generated built-in
+ * `PlatformServiceSpec`, preserving generated config/volumes unless
+ * explicitly overridden. */
+export function mergePlatformService(
+  base: PlatformServiceSpec,
+  override: PlatformServiceSpec,
+): PlatformServiceSpec {
+  const b = base.service;
+  const o = override.service;
+  const files = mergeByKey(b.files, o.files, (f) => f.path);
+  const volumes = mergeByKey(b.volumes, o.volumes, (v) => v.name);
+  const sidecars = mergeByKey(b.sidecars, o.sidecars, (s) => s.name);
+  const env = b.env || o.env ? { ...b.env, ...o.env } : undefined;
+  const cmd = o.cmd ?? b.cmd;
+  const build = o.build ?? b.build;
+  const securityEnable = o.securityEnable ?? b.securityEnable;
+  const service: Service = {
+    ...b,
+    image: o.image || b.image,
+    ...(cmd && cmd.length > 0 ? { cmd } : {}),
+    ...(build ? { build } : {}),
+    ...(files && files.length > 0 ? { files } : {}),
+    ...(env && Object.keys(env).length > 0 ? { env } : {}),
+    ...(volumes && volumes.length > 0 ? { volumes } : {}),
+    ...(sidecars && sidecars.length > 0 ? { sidecars } : {}),
+    ...(securityEnable && securityEnable.length > 0 ? { securityEnable } : {}),
+  };
+  const ipaddrs = override.ipaddrs ?? base.ipaddrs;
+  const routes = override.routes ?? base.routes;
+  const publish = override.publish ?? base.publish;
+  const legs = override.legs ?? base.legs;
+  return {
+    service,
+    ...(base.role !== undefined ? { role: base.role } : {}),
+    ...(ipaddrs !== undefined ? { ipaddrs } : {}),
+    ...(routes !== undefined ? { routes } : {}),
+    ...(publish !== undefined ? { publish } : {}),
+    ...(legs !== undefined ? { legs } : {}),
+  };
+}
+
+function buildMergeOverride(
+  role: PlatformServiceId,
+  overrides: PlatformServiceOverride | undefined,
+  options?: PlatformServiceOptions[PlatformServiceId],
+): PlatformServiceSpec {
+  const rawCmd = overrides?.cmd;
+  const cmd = typeof rawCmd === "string"
+    ? rawCmd.trim().split(/\s+/).filter(Boolean)
+    : rawCmd;
+  const service: Service = {
+    name: `platform.${role}`,
+    image: overrides?.image ?? "",
+    ...(cmd && cmd.length > 0 ? { cmd } : {}),
+    ...(overrides?.build ? { build: overrides.build } : {}),
+    ...(overrides?.files && overrides.files.length > 0
+      ? { files: overrides.files }
+      : {}),
+    ...(overrides?.env && Object.keys(overrides.env).length > 0
+      ? { env: overrides.env }
+      : {}),
+    ...(overrides?.volumes && overrides.volumes.length > 0
+      ? { volumes: overrides.volumes }
+      : {}),
+    ...(overrides?.sidecars && overrides.sidecars.length > 0
+      ? { sidecars: overrides.sidecars }
+      : {}),
+    ...(overrides?.securityEnable && overrides.securityEnable.length > 0
+      ? { securityEnable: overrides.securityEnable }
+      : {}),
+    endpointRefs: [],
+  };
+  return {
+    service,
+    role,
+    merge: true,
+    ...(options !== undefined ? { options } : {}),
+    ...(overrides?.ipaddrs !== undefined ? { ipaddrs: overrides.ipaddrs } : {}),
+    ...(overrides?.routes !== undefined ? { routes: overrides.routes } : {}),
+    ...(overrides?.publish !== undefined ? { publish: overrides.publish } : {}),
+    ...(overrides?.legs !== undefined ? { legs: overrides.legs } : {}),
+  };
+}
+
+/** Build the `pl` context passed to `net.createPlatform(name, (pl) => …)`. */
+export function createPlatformContext(): PlatformContext {
+  return {
+    svc: {
+      dns: (overrides) => {
+        const hasDnsOpts = overrides?.forwarders !== undefined ||
+          overrides?.zones !== undefined;
+        const opts: PlatformServiceCoreDns | undefined = hasDnsOpts
+          ? {
+            forwarders: overrides?.forwarders ?? DEFAULT_DNS_FORWARDERS,
+            ...(overrides?.ipaddrs !== undefined
+              ? { ipaddrs: overrides.ipaddrs }
+              : {}),
+            ...(overrides?.zones !== undefined
+              ? { zones: overrides.zones }
+              : {}),
+          }
+          : undefined;
+        return buildMergeOverride("dns", overrides, opts);
+      },
+      verinom: (overrides) => {
+        const opts: PlatformServiceOptions["verinom"] = {
+          ...(overrides?.image !== undefined ? { image: overrides.image } : {}),
+          ...(overrides?.ipaddrs !== undefined
+            ? { ipaddrs: overrides.ipaddrs }
+            : {}),
+        };
+        return buildMergeOverride("verinom", overrides, opts);
+      },
+    },
+  };
 }

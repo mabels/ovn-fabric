@@ -10,6 +10,7 @@
 // "./cli" — see src/cli.ts and deno.json — since it's a runnable
 // entrypoint, not something a config module needs to import.)
 export * from "./define.ts";
+export { dnsRecordsFor } from "./service.ts";
 export * from "./ip.ts";
 export {
   type Allocator,

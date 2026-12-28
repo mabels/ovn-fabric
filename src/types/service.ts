@@ -1,4 +1,6 @@
+import type { IPv4, IPv6 } from "../ip.ts";
 import type { RouterEndpointService } from "./endpoint-service.ts";
+import type { CertIssuer, DnsProvider } from "./platform.ts";
 import type { OvnRouterEndpoint } from "./router-endpoint.ts";
 
 // ── Service: a reusable WORKLOAD, and its network attachments ──────────
@@ -37,11 +39,17 @@ export type SecurityEnable = "TUN";
 export type AppSecurityEnable = SecurityEnable | "NET_CONFIG";
 
 /** One named volume mounted into a container (shared across a pod's containers
- * under `/var/lib/ovn-fabric/volumes/<service>/<name>`). */
+ * under `/var/lib/ovn-fabric/volumes/<service>/<name>`, or at an explicit
+ * `hostPath` when shared across platform services such as certs). */
 export interface ServiceVolume {
   readonly name: string;
   readonly mountPath: string;
   readonly readOnly?: boolean;
+  /** Explicit host directory path (overrides `/var/lib/ovn-fabric/volumes/<service>/<name>`). */
+  readonly hostPath?: string;
+  readonly user?: number;
+  readonly group?: number;
+  readonly mode?: string;
 }
 
 /** One sidecar container sharing the primary container's network namespace
@@ -61,6 +69,48 @@ export interface ServiceSidecar {
   };
 }
 
+/** How a certificate is delivered to a container. */
+export type ServiceCertOpts =
+  | { readonly type: "FullPriv"; readonly path: string }
+  | { readonly type: "Pfx"; readonly path: string };
+
+/** Certificate issuance binding for a ServiceDnsRecord. */
+export interface ServiceCertBinding {
+  readonly issuer: CertIssuer;
+  readonly opts: ServiceCertOpts;
+}
+
+/** Sentinel referencing the service's own runtime-allocated control-plane IP(s). */
+export const ControlPlaneAddress = { kind: "control-plane" } as const;
+export type ControlPlaneAddressRef = typeof ControlPlaneAddress;
+
+export function isControlPlaneAddress(
+  x: unknown,
+): x is ControlPlaneAddressRef {
+  return typeof x === "object" && x !== null &&
+    (x as { kind?: unknown }).kind === "control-plane";
+}
+
+/** One DNS record (and optional TLS certificate) owned by a Service. */
+export type ServiceDnsRecord =
+  & (
+    | {
+      readonly type: "A";
+      readonly ip: IPv4 | ControlPlaneAddressRef;
+    }
+    | {
+      readonly type: "AAAA";
+      readonly ip: IPv6 | ControlPlaneAddressRef;
+    }
+    | { readonly type: "CNAME"; readonly target: string }
+  )
+  & {
+    readonly fqdn: string;
+    readonly ttl?: number;
+    readonly dnsProvider: DnsProvider;
+    readonly certProvider?: ServiceCertBinding;
+  };
+
 export interface Service {
   readonly name: string;
   readonly image: string;
@@ -78,6 +128,8 @@ export interface Service {
   readonly volumes?: readonly ServiceVolume[];
   /** Sidecar containers sharing this container's network namespace and volumes. */
   readonly sidecars?: readonly ServiceSidecar[];
+  /** DNS records (and optional TLS certs) managed for this service. */
+  readonly dnsRecords?: readonly ServiceDnsRecord[];
   /** What it may do beyond Docker's defaults. Default: nothing special —
    * the container runs unprivileged. */
   readonly securityEnable?: readonly SecurityEnable[];

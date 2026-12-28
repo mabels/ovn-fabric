@@ -199,7 +199,12 @@ export function getSecrets(ctx: string | undefined): Secrets {
         allowedIps: "0.0.0.0/0,::0/0",
       },
     },
-    domain: { zone: "example.com", acmeEmail: "admin@example.com" },
+    domain: {
+      zone: "example.com",
+      acmeEmail: "admin@example.com",
+      acmeDirectory: "https://acme-staging-v02.api.letsencrypt.org/directory",
+      cloudflareToken: "<<cloudflare-api-token>>",
+    },
     technitium: {
       "dns-128": {
         adminPassword: "<<technitium-admin-password>>",

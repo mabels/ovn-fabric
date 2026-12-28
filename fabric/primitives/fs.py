@@ -37,6 +37,9 @@ class DirectoryPrimitive:
     host: str
     path: str
     owned: bool = False
+    user: int | None = None
+    group: int | None = None
+    mode: str | None = None
 
     @property
     def key(self) -> str:
@@ -44,6 +47,12 @@ class DirectoryPrimitive:
 
     async def create(self, lc: LifecycleController) -> None:
         await asyncio.to_thread(os.makedirs, self.path, exist_ok=True)
+        if self.user is not None or self.group is not None:
+            uid = self.user if self.user is not None else -1
+            gid = self.group if self.group is not None else -1
+            await asyncio.to_thread(os.chown, self.path, uid, gid)
+        if self.mode is not None:
+            await asyncio.to_thread(os.chmod, self.path, int(self.mode, 8))
         lc.graph.upsert(
             self.key, (RawNodeTemplate(id=self.key, kind="fs.dir", fields={"path": self.path}),)
         )

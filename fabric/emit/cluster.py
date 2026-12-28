@@ -337,11 +337,13 @@ def _emit_router(
             chassis_refs[data.gatewayChassis] if data.gatewayChassis is not None else None
         )
         lrp_var = port_unit.local(lrp)
+        if not data.mac:
+            raise ValueError(f"LRP {lrp}: mac is required in IR")
         port_unit.ovn(
             OVNNbCtlLrp(
                 router,
                 lrp,
-                data.mac or addrs.mac(data.addresses, lrp),
+                data.mac,
                 tuple(addrs.list(data.addresses)),
                 gateway_chassis=gateway_chassis,
                 ipv6_ra_configs=(

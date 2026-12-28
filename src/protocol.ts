@@ -257,7 +257,11 @@ const ifaceVeth = {
 
 const lsBinding = { bridge: "string", "flow?": "false" } as const;
 export const OvnLsIfaceVlan = type({ ...ifaceVlan, ...lsBinding });
-export const OvnLsIfacePhysical = type({ ...ifacePhysical, ...lsBinding });
+export const OvnLsIfacePhysical = type({
+  ...ifacePhysical,
+  ...lsBinding,
+  "mac?": "string",
+});
 export const OvnLsIfaceXdp = type({ ...ifaceXdp, ...lsBinding });
 export const OvnLsIfaceBridgePort = type({ ...ifaceBridgePort, ...lsBinding });
 export const OvnLsIfaceWireguard = type({ ...ifaceWireguard, ...lsBinding });
@@ -284,7 +288,10 @@ export const KernelIfaceVlan = type({
   vlanParent: ifaceParentPhysical,
   "mac?": "string",
 });
-export const KernelIfacePhysical = type(ifacePhysical);
+export const KernelIfacePhysical = type({
+  ...ifacePhysical,
+  "mac?": "string",
+});
 export const KernelIfaceBridgePort = type(ifaceBridgePort);
 export const KernelIfaceWireguard = type(ifaceWireguard);
 export const KernelIfaceZerotier = type(ifaceZerotier);
@@ -764,6 +771,10 @@ export const KernelAppVolume = type({
   name: "string",
   mountPath: "string",
   "readOnly?": "boolean",
+  "hostPath?": "string",
+  "user?": "number.integer",
+  "group?": "number.integer",
+  "mode?": "string",
 });
 export const KernelAppSidecar = type({
   name: "string",

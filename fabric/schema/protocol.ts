@@ -585,6 +585,9 @@ export const DirectoryStep = type({
   kind: "'Directory'",
   path: "string",
   "owned?": "boolean",
+  "user?": "number.integer",
+  "group?": "number.integer",
+  "mode?": "string",
 });
 
 /** The mode of a file, octal ("600"). */

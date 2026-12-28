@@ -1034,9 +1034,10 @@ class Apply:
             for name, ops in by_unit.items()
             if any(type(op).__name__ == "DockerPrimitive" for op in ops)
         }
-        stale = {"since": ""}
+        stale: dict[str, str] = {"since": "", "scope": ""}
+        restarted_scopes: set[str] = set()
 
-        async def look_again(after: str) -> None:
+        async def look_again(after: str, scope: str) -> None:
             nonlocal live
             try:
                 fresh = await asyncio.to_thread(observed.snapshot)
@@ -1044,6 +1045,15 @@ class Apply:
                 await call.log("warn", f"cannot look again after {after}: {exc}")
                 return
             _mark_host(fresh, host_node, operations)
+            if scope:
+                old_containers = {
+                    k: v for k, v in live.items() if v.get("kind") == "docker.container"
+                }
+                new_containers = {
+                    k: v for k, v in fresh.items() if v.get("kind") == "docker.container"
+                }
+                if old_containers != new_containers:
+                    restarted_scopes.add(scope)
             live = fresh
             later.update(
                 zip(
@@ -1055,10 +1065,12 @@ class Apply:
             await call.log("debug", f"looked again: {after} started a container")
 
         async def choose_unit(unit: g.Unit, values: dict[str, Any]) -> Pick:
+            nonlocal live
             values_of["latest"] = values
             if stale["since"]:
-                after, stale["since"] = stale["since"], ""
-                await look_again(after)
+                after, scope = stale["since"], stale["scope"]
+                stale["since"], stale["scope"] = "", ""
+                await look_again(after, scope)
             steps = [resolve(operation, values) for operation in by_unit[unit.name]]
             checked = [
                 (
@@ -1068,6 +1080,52 @@ class Apply:
                 )
                 for step, decider in zip(steps, _deciders(unit), strict=True)
             ]
+            # Runtime-resolved steps (e.g. OVNNbCtlLrp with a gateway_chassis Ref,
+            # or NetnsLinkPrimitive with a container netns Ref) were `unknown` during
+            # `_differing()` above. Replace their differing live nodes now via the
+            # same `_remove()` -> `UnitExecutor` path (ADR 0011 step 4).
+            runtime_differ: list[str] = []
+            if not req.noCleanup and not background:
+                for _step, (state, differ) in zip(steps, checked, strict=True):
+                    if state is not StepState.present:
+                        continue
+                    for node_id, fields in sorted(differ.items()):
+                        if node_id in live and node_id not in runtime_differ:
+                            await call.log(
+                                "info",
+                                f"replace {node_id} (differs in {', '.join(fields)})",
+                            )
+                            runtime_differ.append(node_id)
+            if runtime_differ:
+                released.append(
+                    await self._remove(
+                        call,
+                        req,
+                        host,
+                        f"replace what differs ({unit.name})",
+                        cleanup.removal_order(live[i] for i in runtime_differ),
+                    )
+                )
+                try:
+                    live = await asyncio.to_thread(observed.snapshot)
+                except Exception as exc:  # noqa: BLE001
+                    raise ProtocolError("failed", f"cannot collect the live RawIR: {exc}") from None
+                _mark_host(live, host_node, operations)
+                later.update(
+                    zip(
+                        (u.name for u in plan),
+                        consumed_later([by_unit[u.name] for u in plan], live),
+                        strict=True,
+                    )
+                )
+                checked = [
+                    (
+                        (decider, {})
+                        if decider is not None
+                        else step_state(step, live, later[unit.name], changed_elsewhere)
+                    )
+                    for step, decider in zip(steps, _deciders(unit), strict=True)
+                ]
             choice = choose([state for state, _ in checked])
             choices[choice.why] += 1
             states = ", ".join(
@@ -1077,15 +1135,22 @@ class Apply:
             level = "info" if choice.run else "debug"
             verdict = "runs" if choice.run else "left alone"
             await call.log(level, f"{unit.name}: {verdict} — {choice.why} ({states})")
-            for _state, differ in checked:
+            for _step, (_state, differ) in zip(steps, checked, strict=True):
                 for node_id, fields in differ.items():
                     await call.log(
                         "warn", f"{node_id}: present, but differs in {', '.join(fields)}"
                     )
             if not choice.run:
+                if choice.unchecked and unit.scope and unit.scope in restarted_scopes:
+                    await call.log(
+                        "info",
+                        f"{unit.name}: runs — container in scope {unit.scope} restarted",
+                    )
+                    return Pick([])
                 return Pick(None, hold=choice.unchecked)
             if unit.name in starts_container:
                 stale["since"] = unit.name
+                stale["scope"] = unit.scope or ""
             ran_of[unit.name] = [
                 step
                 for i, (step, (state, _)) in enumerate(zip(steps, checked, strict=True))
@@ -1106,12 +1171,10 @@ class Apply:
                 f"run {info.hash} on {host}: {len(split.network)} units "
                 f"(+{len(split.background)} in the background)",
             )
-            results = [
-                *released,
-                *await self._run(
-                    call, split.network, req, host, choose=choose_unit, values_out=values
-                ),
-            ]
+            run_results = await self._run(
+                call, split.network, req, host, choose=choose_unit, values_out=values
+            )
+            results = [*released, *run_results]
         for result in results:  # what run did, into the reconciled graph
             for step in ran_of.get(result.name, []):
                 if result.state is g.ApplyState.done:

@@ -1,11 +1,16 @@
 // src/ir/kernel-router.ts — kernel.router: a kernel router's netns and its
 // sides.
 
-import { fnv1a32 } from "../addressing.ts";
+import { fnv1a32, macFromName } from "../addressing.ts";
 import { type Addr, prefixOf, toAddr } from "../ipnet.ts";
 import type { AddressIndex } from "../ir-addresses.ts";
 import type { AddrRefValue, KernelRouterNode, RouteNode } from "../protocol.ts";
-import type { KernelRouter, OvnRouterEndpoint, Router } from "../types.ts";
+import type {
+  KernelRouter,
+  MacAllocator,
+  OvnRouterEndpoint,
+  Router,
+} from "../types.ts";
 import { resolveParent } from "./interfaces.ts";
 import { lsId, vethShortId } from "./names.ts";
 
@@ -182,7 +187,9 @@ export function kernelRouterSideToIR(
   routers: readonly Router[],
   routeNodes: readonly RouteNode[],
   addrs: AddressIndex,
+  macAllocator?: MacAllocator,
 ): KernelRouterNode {
+  const alloc = macAllocator ?? ((input) => macFromName(input.name));
   const id = `kernelrouter:${router.name}|side:${side}`;
   // Its collision domain: the transit switch on the left; on the right the
   // switch its leg is plugged into, else the side itself (a WAN's LAN,
@@ -243,21 +250,47 @@ export function kernelRouterSideToIR(
             `physical parent`,
         );
       }
+      const mac = iface.mac ??
+        alloc({
+          kind: "vlan",
+          name: `${router.name}-${side}-${
+            iface.ifaceName ?? `${vlanParent.name}.${iface.vlanId}`
+          }`,
+          iface,
+        });
       return {
         host: hi.host.name,
         ...supervision,
-        iface: { ...iface, vlanParent },
+        iface: {
+          ...iface,
+          vlanParent,
+          ...(mac !== undefined ? { mac } : {}),
+        },
+      };
+    }
+    if (iface.kind === "physical") {
+      return {
+        host: hi.host.name,
+        ...supervision,
+        iface,
       };
     }
     if (iface.kind !== "veth") {
       return { host: hi.host.name, ...supervision, iface };
     }
+    const mac = iface.mac ??
+      alloc({
+        kind: "kernel-router",
+        name: iface.ifaceName,
+        iface,
+      });
     return {
       host: hi.host.name,
       ...supervision,
       iface: {
         ...iface,
         shortName: vethShortId(iface.ifaceName),
+        ...(mac !== undefined ? { mac } : {}),
       },
     };
   });

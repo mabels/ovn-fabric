@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 
 from fabric.addresses import Addresses
 from fabric.decide import Decide
@@ -92,6 +93,24 @@ def _emit_service_up(
     _emit_service_body(node, faces, addrs, workload_unit)
 
 
+_ADDR_TOKEN = re.compile(r"\{\{addr:([^}]+):(ipv4|ipv6)\}\}")
+
+
+def _resolve_file_addrs(body: str, addrs: Addresses) -> str:
+    """Resolve `{{addr:<owner>:ipv4|ipv6}}` placeholders in container files."""
+    if "{{addr:" not in body:
+        return body
+
+    def _sub(match: re.Match[str]) -> str:
+        owner, family = match.group(1), match.group(2)
+        resolved = addrs.by_owner(owner, family)
+        if resolved is None:
+            raise ValueError(f"cannot resolve address placeholder {match.group(0)}")
+        return resolved
+
+    return _ADDR_TOKEN.sub(_sub, body)
+
+
 def _emit_service_body(
     node: pt.KernelAppContainerNode | pt.KernelAppServiceNode,
     faces: list[Face],
@@ -121,7 +140,8 @@ def _emit_service_body(
     emit.py(f"image = {node.data.image!r}")
     for (host_path, _container_path, content), file in zip(file_mounts, files, strict=True):
         parent = host_path.rsplit("/", 1)[0]
-        body = "\n".join(content) if isinstance(content, list) else content
+        raw_body = "\n".join(content) if isinstance(content, list) else content
+        body = _resolve_file_addrs(raw_body, addrs)
         emit.ovn(host.make_dir(parent))
         if file.user is None and file.group is None and file.mode is None:
             emit.append(host_path, body)
@@ -133,8 +153,8 @@ def _emit_service_body(
     # Named pod volumes (shared across primary + sidecars, preserved across restarts).
     vol_mounts: list[tuple[str, str]] = []
     for vol in node.data.volumes or []:
-        vol_host = f"/var/lib/ovn-fabric/volumes/{name}/{vol.name}"
-        emit.ovn(host.make_dir(vol_host))
+        vol_host = vol.hostPath or f"/var/lib/ovn-fabric/volumes/{name}/{vol.name}"
+        emit.ovn(host.make_dir(vol_host, user=vol.user, group=vol.group, mode=vol.mode))
         target = f"{vol.mountPath}:ro" if vol.readOnly else vol.mountPath
         vol_mounts.append((vol_host, target))
     # (Its image: a unit of its own before this one, _emit_service_up.)
@@ -167,7 +187,9 @@ def _emit_service_body(
         # and mode too: whether it may).
         files=files_hash(
             *(
-                "\n".join(content) if isinstance(content, list) else content
+                _resolve_file_addrs(
+                    "\n".join(content) if isinstance(content, list) else content, addrs
+                )
                 for _path, _container_path, content in file_mounts
             ),
             *(
@@ -204,7 +226,7 @@ def _emit_service_body(
                 peer,
                 "veth",
                 rename_to=nic,
-                mac=ref.mac or addrs.mac(ref.ipaddrs, f"{ref.service}|{nic}"),
+                mac=ref.mac,
                 root_leg=dev,
                 bridge=bridge,
             ),
@@ -260,7 +282,8 @@ def _emit_service_body(
             sc_file_mounts, sc_files, strict=True
         ):
             parent = host_path.rsplit("/", 1)[0]
-            body = "\n".join(content) if isinstance(content, list) else content
+            raw_body = "\n".join(content) if isinstance(content, list) else content
+            body = _resolve_file_addrs(raw_body, addrs)
             sc_unit.ovn(host.make_dir(parent))
             if file.user is None and file.group is None and file.mode is None:
                 sc_unit.append(host_path, body)
@@ -269,8 +292,8 @@ def _emit_service_body(
                 sc_unit.write_file(host_path, body, mode, file.user, file.group)
         sc_vol_mounts: list[tuple[str, str]] = []
         for vol in sc.volumes or []:
-            vol_host = f"/var/lib/ovn-fabric/volumes/{name}/{vol.name}"
-            sc_unit.ovn(host.make_dir(vol_host))
+            vol_host = vol.hostPath or f"/var/lib/ovn-fabric/volumes/{name}/{vol.name}"
+            sc_unit.ovn(host.make_dir(vol_host, user=vol.user, group=vol.group, mode=vol.mode))
             target = f"{vol.mountPath}:ro" if vol.readOnly else vol.mountPath
             sc_vol_mounts.append((vol_host, target))
         sc_mounts = (
@@ -284,17 +307,20 @@ def _emit_service_body(
         sc_docker = host.docker(
             sc_container,
             sc.image,
+            network=f"container:{container}",
             command=tuple(sc.cmd or ()),
             environment=sc_env,
             volumes=sc_mounts,
-            run_flags=(
-                "--network",
-                f"container:{container}",
-                *_security_flags(sc.securityEnable),
-            ),
+            run_flags=_security_flags(sc.securityEnable),
             files=files_hash(
+                # Tie sidecar lifecycle to the primary container: when the primary
+                # restarts, its netns is recreated, so every sidecar must restart
+                # to join the new `--network container:<primary>` netns.
+                docker.spec,
                 *(
-                    "\n".join(content) if isinstance(content, list) else content
+                    _resolve_file_addrs(
+                        "\n".join(content) if isinstance(content, list) else content, addrs
+                    )
                     for _path, _container_path, content in sc_file_mounts
                 ),
                 *(

@@ -1,6 +1,7 @@
 // src/ir/router.ts — ovn.lr / ovn.lrp: OVN logical routers, their SNAT groups
 // and their ports.
 
+import { macFromName } from "../addressing.ts";
 import type { NetworkDefinition } from "../define.ts";
 import { IPv4, IPv6 } from "../ip.ts";
 import { selectors } from "../ipnet.ts";
@@ -8,6 +9,7 @@ import type { AddressIndex } from "../ir-addresses.ts";
 import type { Ipv6RaConfigs, OvnLrNode, OvnLrpNode } from "../protocol.ts";
 import type {
   FilterRule,
+  MacAllocator,
   OvnRouterEndpoint,
   OvnSnatRule,
   Router,
@@ -177,10 +179,13 @@ export function routerToIR(
 // The MAC: only an explicit RouterEndpoint.mac reaches the IR (ADR 0011
 // §5). Otherwise the runtime folds it from the resolved IPv4 — TypeScript
 // does not know an allocated address's number.
-function resolveMac(endpoint: OvnRouterEndpoint): string | undefined {
-  // Only an explicit one (ADR 0011 §5): a derived MAC is the fold of the
-  // resolved IPv4, which only the runtime knows.
-  return endpoint.mac;
+function resolveMac(
+  endpoint: OvnRouterEndpoint,
+  macAllocator?: MacAllocator,
+): string | undefined {
+  if (endpoint.mac !== undefined) return endpoint.mac;
+  const alloc = macAllocator ?? ((input) => macFromName(input.name));
+  return alloc({ kind: "lrp", name: endpoint.name });
 }
 
 // Folds RouterEndpoint.services into the single ipv6_ra_configs smap
@@ -278,6 +283,7 @@ export function routerEndpointToIR(
   dstsByDomain: ReadonlyMap<string, ReadonlySet<string>>,
   addrs: AddressIndex,
   platformCp?: PlatformControlPlaneResolver,
+  macAllocator?: MacAllocator,
 ): OvnLrpNode {
   const scope = `ovnrouter:${router.name}`;
   const id = `${scope}|lrp:${endpoint.name}`;
@@ -292,7 +298,7 @@ export function routerEndpointToIR(
       // consistently an id, not a mix of ids and bare strings.
       l2Segment: `ls:${endpoint.l2Segment.name}`,
       addresses: addrs.own(endpoint.ipaddrs, lsId(endpoint.l2Segment), id),
-      mac: resolveMac(endpoint),
+      mac: resolveMac(endpoint, macAllocator),
       gatewayChassis: endpoint.gatewayChassis
         ? `host:${endpoint.gatewayChassis.name}`
         : undefined,
@@ -303,6 +309,7 @@ export function routerEndpointToIR(
         dstsByDomain,
         addrs,
         platformCp,
+        macAllocator,
       ),
     },
   };
