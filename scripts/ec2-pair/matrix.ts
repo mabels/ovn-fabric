@@ -179,7 +179,7 @@ for vlan in 1128 1129 1130; do
   echo "=== $ns (192.168.$octet.0/24)"
   run ip netns exec "$ns" dig +time=5 +tries=2 "@192.168.$octet.5" www.geo.de
   dev=$(ip netns exec "$ns" ip -o link show | awk -F': ' '$2 != "lo" { sub(/@.*/, "", $2); print $2; exit }')
-  run sh -c "ip netns exec '$ns' dhcpcd -T -4 -t 15 '$dev' | tee /dev/stderr | grep -qE '^new_ip_address=192\\.168\\.$octet\\.'"
+  run sh -c "ip netns exec '$ns' dhcpcd -T -4 -t 15 '$dev' | tee /dev/stderr | grep -qE \"^new_ip_address='?192\\.168\\.$octet\\.\""
 done
 exit "$fail"
 `;
