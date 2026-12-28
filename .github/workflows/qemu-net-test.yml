@@ -345,7 +345,10 @@ jobs:
           mkdir -p /etc/netns/ns-1129
           printf 'nameserver 10.43.0.10\n' > /etc/netns/ns-1129/resolv.conf
           run ip netns exec ns-1129 ping -c 3 -W 2 192.168.129.1
-                    run ip netns exec ns-1129 dig @10.43.0.10 www.geo.de
+          run ip netns exec ns-1129 dig @10.43.0.10 www.geo.de
+          run ip netns exec ns-1129 dig +time=5 +tries=2 @192.168.129.5 www.geo.de
+          dev=$(ip netns exec ns-1129 ip -o link show | awk -F': ' '$2 != "lo" { sub(/@.*/, "", $2); print $2; exit }')
+          run sh -c "ip netns exec ns-1129 dhcpcd -T -4 -t 15 '$dev' | tee /dev/stderr | grep -qE '^new_ip_address=192\.168\.129\.'"
           run ip netns exec ns-1129 curl -fsS --max-time 15 -o /dev/null -w 'ns-1129-https=%{http_code}\n' https://www.google.com/
 
           exit "$fail"
