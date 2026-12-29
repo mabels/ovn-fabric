@@ -528,8 +528,8 @@ export function buildKernelRouterEndpoint(
  * — a tunnel router anchors one domain from its LEFT (the tunnel's
  * default) and participates in another from its RIGHT (e.g.
  * Voda-defaultRoute on the backbone side). */
-// The base image for the container-built tunnel gateways (ZeroTier,
-// Tailscale); a gateway may override it with `baseImage`.
+// Tailscale and ZeroTier build their image only from a given `baseImage`
+// (else theirs is pulled); this checks that one.
 const DEFAULT_VPN_BASE_IMAGE = "debian:trixie-slim";
 
 function vpnBaseImage(routerName: string, value: string | undefined): string {
@@ -615,7 +615,9 @@ export function buildTunnelRouterEndpoint(
         workload,
         routes ?? [],
         masqGroup,
-        vpnBaseImage(routerName, workload.baseImage),
+        workload.baseImage === undefined
+          ? undefined
+          : vpnBaseImage(routerName, workload.baseImage),
       )
       : workload.kind === "netbird"
       ? netbirdApp(routerName, workload, masqGroup)
@@ -624,7 +626,9 @@ export function buildTunnelRouterEndpoint(
         workload,
         routes ?? [],
         masqGroup,
-        vpnBaseImage(routerName, workload.baseImage),
+        workload.baseImage === undefined
+          ? undefined
+          : vpnBaseImage(routerName, workload.baseImage),
       ),
   ];
 

@@ -305,6 +305,54 @@ Raspberry Pi). After a reboot it replays the deployed IR. While an IR is
 applied, it keeps that IR's containers alive, waiting longer between
 retries for one that keeps dying.
 
+## Container images
+
+On Linux and RouterOS alike, the Tailscale, NetBird and ZeroTier gateways run
+the published `ghcr.io/mabels` images instead of being built on the host. A
+`baseImage` on a Tailscale or ZeroTier gateway still builds one from it. This
+is not well tested on Linux yet.
+
+The Technitium configurator sidecar needs no build either: the example runs
+`denoland/deno:alpine` with `technitiumConfigureScript` mounted into it.
+
+## MikroTik RouterOS export (experimental)
+
+> **Not well tested yet.** It has been tried on one test router
+> (RouterOS 7.25.3) with one topology. Read the script before you import
+> it, and keep a way into the router that does not depend on it.
+
+`fabric routeros` turns an IR into a RouterOS script (`.rsc`) instead of
+applying it to a Linux host: VRFs per tenant and uplink, bridges and VLANs,
+routes, firewall and NAT, container workloads, and Tailscale, NetBird and
+ZeroTier gateways as containers. What it cannot map (WireGuard, image
+builds, DHCP servers, OVN ACLs, services) is printed as a warning.
+
+From a checkout, with `pip install -r requirements.txt` done:
+
+```sh
+deno run -A src/cli.ts generate-ir topology.ts > ir.json
+python3 -m fabric routeros -o fabric.rsc ir.json                        # add
+python3 -m fabric routeros --action delete -o fabric.delete.rsc ir.json # remove
+scp fabric.rsc fabric.delete.rsc admin@ROUTER:
+```
+
+On the router:
+
+```text
+/import file-name=fabric.delete.rsc   # only when replacing an earlier import
+/import file-name=fabric.rsc
+/file/remove fabric.rsc
+```
+
+- Containers need the `container` package and container mode
+  (`/system/device-mode/update container=yes`); they live on `--disk`
+  (default `disk1`).
+- The script can hold your VPN keys: keep it private and remove it from the
+  router after the import.
+- `--iface FROM=TO` maps the topology's interface names to the router's,
+  `--keep-wan` leaves an already set up WAN alone. See
+  `python3 -m fabric routeros --help`.
+
 ## Model
 
 - **Host** — where a router's config actually gets applied

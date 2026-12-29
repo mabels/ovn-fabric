@@ -1185,6 +1185,7 @@ Deno.test("tunnelRouterEndpoint: zerotier is a docker app with its state volume"
   const right = node(nodes, "kernelrouter:router-zerotier|side:right").data as {
     apps?: Array<{
       kind: string;
+      image?: string;
       cmd?: string[];
       build?: { dockerfile?: string; from?: string };
       volumes?: Array<{ host: string; container: string }>;
@@ -1193,17 +1194,14 @@ Deno.test("tunnelRouterEndpoint: zerotier is a docker app with its state volume"
     }>;
   };
   const app = right.apps?.find((a) => a.kind === "docker");
-  assertEquals(app?.build?.from, "debian:trixie-slim");
-  assertEquals(
-    app?.build?.dockerfile?.includes("FROM debian:trixie-slim"),
-    true,
-  );
-  assertEquals(
-    app?.build?.dockerfile?.includes("ZT_NETWORK_ID=02cfbec15c2319ff"),
-    true,
-  );
-  // The program is baked into the image; the app only runs it.
-  assertEquals(app?.cmd, ["/usr/local/bin/zerotier-up"]);
+  // Pulled, nothing to build; only the daemon.
+  assertEquals(app?.image, "ghcr.io/mabels/zerotier:1.16.2");
+  assertEquals(app?.build, undefined);
+  assertEquals(app?.cmd, [
+    "/bin/sh",
+    "-c",
+    "exec >/proc/1/fd/1 2>&1\nexec zerotier-one /var/lib/zerotier-one",
+  ]);
   assertEquals(app?.tunnel, { iface: "zt0", routes: ["192.168.0.0/16"] });
   assertEquals(app?.stateFiles, [
     {
@@ -1215,14 +1213,6 @@ Deno.test("tunnelRouterEndpoint: zerotier is a docker app with its state volume"
         "/var/lib/ovn-fabric/router-zerotier/zerotier/networks.d/02cfbec15c2319ff.conf",
     },
   ]);
-  // Nothing of the network is done inside the image.
-  for (const tool of ["iptables", "ip route", "iproute2", "jq"]) {
-    assertEquals(app?.build?.dockerfile?.includes(tool), false, tool);
-  }
-  assertEquals(
-    app?.build?.dockerfile?.includes("> /usr/local/bin/zerotier-up"),
-    true,
-  );
   assertEquals(app?.volumes, [
     {
       host: "/var/lib/ovn-fabric/router-zerotier/zerotier",
@@ -1296,6 +1286,7 @@ function tailscaleRight(
     apps?: Array<{
       kind: string;
       name?: string;
+      image?: string;
       cmd?: string[];
       build?: { dockerfile?: string; from?: string };
       volumes?: Array<{ host: string; container: string }>;
@@ -1319,7 +1310,10 @@ Deno.test("tunnelRouterEndpoint: tailscale is a docker app with its key as a 600
   });
   const app = right.apps?.find((a) => a.kind === "docker");
   assertEquals(app?.name, "router-ts");
-  assertEquals(app?.cmd, ["/usr/local/bin/tailscale-up"]);
+  // The official image, pulled: nothing to build.
+  assertEquals(app?.image, "ghcr.io/mabels/tailscale:1.106.6");
+  assertEquals(app?.build, undefined);
+  assertEquals(app?.cmd?.slice(0, 2), ["/bin/sh", "-c"]);
   const state = "/var/lib/ovn-fabric/router-ts/tailscale";
   assertEquals(app?.volumes, [{
     host: state,
@@ -1329,10 +1323,8 @@ Deno.test("tunnelRouterEndpoint: tailscale is a docker app with its key as a 600
   assertEquals(app?.stateFiles, [
     { path: `${state}/authkey`, content: "the-key\n", mode: "600" },
   ]);
-  const dockerfile = app?.build?.dockerfile ?? "";
-  assertEquals(app?.build?.from, "debian:trixie-slim");
-  assertEquals(dockerfile.includes("FROM debian:trixie-slim"), true);
-  assertEquals(dockerfile.includes("the-key"), false);
+  const script = app?.cmd?.[2] ?? "";
+  assertEquals(script.includes("the-key"), false);
   for (
     const part of [
       "--login-server=https://hs.example",
@@ -1346,7 +1338,7 @@ Deno.test("tunnelRouterEndpoint: tailscale is a docker app with its key as a 600
       "--tun=tailscale0",
     ]
   ) {
-    assertEquals(dockerfile.includes(part), true, part);
+    assertEquals(script.includes(part), true, part);
   }
   assertEquals(app?.tunnel, {
     iface: "tailscale0",
@@ -1430,10 +1422,11 @@ Deno.test("tunnelRouterEndpoint: a tailscale node's state is a 600 seed, its key
       keep: true,
     },
   ]);
-  const dockerfile = app?.build?.dockerfile ?? "";
+  const script = app?.cmd?.[2] ?? "";
   // No key: the restored node is logged in already.
-  assertEquals(dockerfile.includes("--auth-key"), false);
-  assertEquals(dockerfile.includes("_machinekey"), false);
+  assertEquals(script.includes("tailscale up"), true);
+  assertEquals(script.includes("--auth-key"), false);
+  assertEquals(script.includes("_machinekey"), false);
 });
 
 /** The netbird container a tunnel endpoint with `service` becomes. */
@@ -1509,7 +1502,7 @@ Deno.test("tunnelRouterEndpoint: netbird is a docker app with its key as a 600 f
   });
   const app = right.apps?.find((a) => a.kind === "docker");
   assertEquals(app?.name, "router-nb");
-  assertEquals(app?.image, "netbirdio/netbird:latest");
+  assertEquals(app?.image, "ghcr.io/mabels/netbird:0.86.1");
   assertEquals(app?.build, undefined);
   assertEquals(app?.cmd?.[0], "/bin/sh");
   assertEquals(app?.cmd?.[1], "-c");
@@ -1593,7 +1586,7 @@ Deno.test("tunnelRouterEndpoint: netbird typed options map to up args", () => {
     upArgs: ["--enable-local-metrics"],
   });
   const app = right.apps?.find((a) => a.kind === "docker");
-  assertEquals(app?.image, "netbirdio/netbird:latest");
+  assertEquals(app?.image, "ghcr.io/mabels/netbird:0.86.1");
   assertEquals(app?.build, undefined);
   const script = app?.cmd?.[2] ?? "";
   for (

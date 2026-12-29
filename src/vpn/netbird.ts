@@ -10,9 +10,10 @@ import { defineService, dockerAppOf } from "../service.ts";
 // A netbird tunnel's device (`netbird up --interface-name`).
 const NETBIRD_IFACE = "wt0";
 
-// The official NetBird client image (the binary and its busybox userland);
-// its entrypoint is bypassed so ovn-fabric runs netbird up with its own args.
-const NETBIRD_IMAGE = "netbirdio/netbird:latest";
+// Our weekly-built NetBird client image, pinned to its version (a rebuild
+// moves the tag; a host that has it keeps its copy until it pulls).
+// ovn-fabric runs netbird up with its own args (no entrypoint).
+const NETBIRD_IMAGE = "ghcr.io/mabels/netbird:0.86.1";
 
 /** A NetBird node as the container that owns its tunnel: the daemon in the
  * background only until it listens, `netbird up` once with its management URL,

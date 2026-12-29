@@ -180,7 +180,8 @@ export type RouterEndpointService =
     readonly kind: "tailscale";
     /** The control server (e.g. a headscale), `tailscale up --login-server`. */
     readonly loginServer: string;
-    /** Base image for the built container; default `debian:trixie-slim`. */
+    /** Build the container from this image instead of pulling
+     * `ghcr.io/mabels/tailscale`. */
     readonly baseImage?: string;
     /** A pre-auth key: written to a file of mode 600 in its state
      * directory, read by `tailscale up --auth-key=file:…` — never in env.

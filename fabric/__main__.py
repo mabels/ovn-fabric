@@ -16,6 +16,7 @@ python3 -m fabric ir-apply create < py.ir     # store from stdin, then apply
 python3 -m fabric ir-apply create --put py.ir # store from a file, then apply
 python3 -m fabric ir-apply delete sha256:…    # a stored IR, by hash or name
 python3 -m fabric ir-apply cloudinit --host H -o user-data < py.ir  # PEX + IR, no runtime asked
+python3 -m fabric routeros --iface eth0=ether1 -o router.rsc < ir.json  # MikroTik, no runtime asked
 python3 -m fabric secrets zerotier|tailscale|netbird CONTAINER  # node secrets as SiteSecrets JSON
 """
 
@@ -653,6 +654,40 @@ async def _ir_cloudinit(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _routeros(args: argparse.Namespace) -> int:
+    """The IR (a file or stdin) as a RouterOS script — fabric/routeros/."""
+    from protocol.hydrate import hydrate_nodes
+
+    from . import routeros
+
+    ir_ = _read_ir(args.file)
+    if ir_ is None:
+        return 2
+    data = plain(ir_)
+    assert isinstance(data, dict)
+    try:
+        script, warnings = routeros.project(
+            hydrate_nodes(data["collection"]),
+            ifaces=routeros.iface_map(args.iface),
+            action=args.action,
+            keep_wan=args.keep_wan,
+            wan_gateways=args.wan_gateway,
+            wan_distance=args.wan_distance,
+            disk=args.disk,
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    for warning in warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    if args.output in (None, "-"):
+        sys.stdout.write(script + "\n")
+    else:
+        Path(args.output).write_text(script + "\n")
+        print(args.output, file=sys.stderr)
+    return 0
+
+
 def _print_apply(res: g.IrApplyRes, req_id: str) -> None:
     print(
         f"{res.action.value} {res.hash} on {res.host}: {res.state.value} ({len(res.units)} units)"
@@ -1103,6 +1138,51 @@ def main() -> int:
         "--pex", help="cloudinit: carry this PEX (default: this one, or a fresh bundle)"
     )
     ir_apply.set_defaults(run=_ir_apply)
+    routeros_cmd = commands.add_parser(
+        "routeros", help="an IR as a RouterOS (MikroTik) script; adds only, review it first"
+    )
+    routeros_cmd.add_argument(
+        "file", nargs="?", default="-", help="the IR (JSON); - or none for stdin"
+    )
+    routeros_cmd.add_argument(
+        "--iface",
+        action="append",
+        default=[],
+        metavar="FROM=TO",
+        help="map a topology interface name to a RouterOS one (repeatable)",
+    )
+    routeros_cmd.add_argument(
+        "-o", "--output", metavar="FILE", help="write the script here (default, or -: stdout)"
+    )
+    routeros_cmd.add_argument(
+        "--action",
+        choices=["create", "delete"],
+        default="create",
+        help="the script that adds (default), or the one that removes it again",
+    )
+    routeros_cmd.add_argument(
+        "--keep-wan",
+        action="store_true",
+        help="the router's WAN is already set up: add no address, route or DHCP client for it",
+    )
+    routeros_cmd.add_argument(
+        "--wan-gateway",
+        action="append",
+        default=[],
+        metavar="ADDRESS",
+        help="the primary WAN's gateway (with --keep-wan, or to override the IR's; repeatable)",
+    )
+    routeros_cmd.add_argument(
+        "--wan-distance",
+        type=int,
+        metavar="N",
+        help="route distance (metric, 1-255, lower wins) of the WAN default route in its "
+        "VRF; not with --keep-wan, which adds none",
+    )
+    routeros_cmd.add_argument(
+        "--disk", default="disk1", help="the RouterOS disk containers live on (default disk1)"
+    )
+    routeros_cmd.set_defaults(run=_routeros)
     follow_cmd = commands.add_parser("follow", help="follow a job: its log so far, then live")
     follow_cmd.add_argument("req", help="the job's request id (req=… of a run)")
     follow_cmd.set_defaults(run=_follow)
@@ -1151,6 +1231,7 @@ def main() -> int:
         ir_get,
         ir_delete,
         ir_apply,
+        routeros_cmd,
         bundle,
         deploy_cmd,
         runtime_install,
@@ -1177,6 +1258,7 @@ def main() -> int:
         _bundle,
         _serve,
         _ir_cloudinit,
+        _routeros,
         _secrets,
     ):
         refused = _refuse_not_deployed()

@@ -313,8 +313,8 @@ export interface VpnGatewaySpec {
   readonly wans: readonly Wan[];
   /** The tenant's default route goes into the tunnel. */
   readonly default?: boolean;
-  /** Base image for the built tunnel container (zerotier/tailscale);
-   * default `debian:trixie-slim`. */
+  /** Build the tunnel container (zerotier/tailscale) from this image; without
+   * it the published one is pulled. */
   readonly baseImage?: string;
   /** Networks reached through the tunnel (besides a default). */
   readonly routes?: readonly RouterEndpointRoute[];

@@ -12,19 +12,48 @@ import type {
 // A tailscale tunnel's device (`tailscaled --tun`).
 const TAILSCALE_IFACE = "tailscale0";
 
+// Our weekly-built image, pinned to its version (a rebuild moves the tag; a
+// host that has it keeps its copy until it pulls). Its program is
+// ovn-fabric's `tailscale up`.
+const TAILSCALE_IMAGE = "ghcr.io/mabels/tailscale:1.106.6";
+
+/** The image built from `base`: tailscale installed, `script` its program. */
+function builtImage(routerName: string, base: string, script: string[]) {
+  const lines = ["#!/bin/sh", ...script]
+    .map((line) => `      '${line.replaceAll("'", `'\\''`)}'`)
+    .join(" \\\n");
+  const dockerfile = `
+FROM ${base}
+RUN apt-get update && apt-get install -y --no-install-recommends \\
+      ca-certificates curl \\
+ && curl -fsSL https://tailscale.com/install.sh | sh \\
+ && rm -rf /var/lib/apt/lists/*
+RUN printf '%s\\n' \\
+${lines} \\
+      > /usr/local/bin/tailscale-up \\
+ && chmod 755 /usr/local/bin/tailscale-up
+`;
+  return {
+    image: `ofab-${routerName}-tailscale`,
+    cmd: ["/usr/local/bin/tailscale-up"],
+    build: { from: base, dockerfile },
+  };
+}
+
 /** A Tailscale (or headscale) node as the container that owns its tunnel:
  * `tailscaled` in the foreground, `tailscale up` once — with the pre-auth
  * key from its state directory (mode 600) when there is one. Its
  * `tailscaled.state` is seeded from `state` when missing: the same node
  * after its directory was lost, logged in without a key. Its own netfilter rules are off
- * (`--netfilter-mode=off`): the image needs no network tools, its device
- * is wired from the host (masq, routes) like ZeroTier's. */
+ * (`--netfilter-mode=off`): its device is wired from the host (masq, routes)
+ * like ZeroTier's. The image is pulled; with a `base` image one is
+ * built from it instead. */
 export function tailscaleApp(
   routerName: string,
   workload: Extract<RouterEndpointService, { kind: "tailscale" }>,
   routes: readonly RouterEndpointRoute[],
   masqGroup: SecurityGroupRef<"kernel"> | undefined,
-  base: string,
+  base: string | undefined,
 ): KernelApp {
   const state = `/var/lib/ovn-fabric/${routerName}/tailscale`;
   const inside = "/var/lib/tailscale";
@@ -74,7 +103,6 @@ export function tailscaleApp(
   // listens, `tailscale up`, then waiting on the daemon — the container
   // loses its app when tailscaled ends (a run starts it again).
   const script = [
-    "#!/bin/sh",
     "exec >/proc/1/fd/1 2>&1",
     `tailscaled --state=${inside}/tailscaled.state --tun=${TAILSCALE_IFACE} &`,
     "daemon=$!",
@@ -85,26 +113,12 @@ export function tailscaleApp(
     `${up} || echo "tailscale-up: up failed"`,
     'wait "$daemon"',
   ];
-  const lines = script
-    .map((line) => `      '${line.replaceAll("'", `'\\''`)}'`)
-    .join(" \\\n");
-  const dockerfile = `
-FROM ${base}
-RUN apt-get update && apt-get install -y --no-install-recommends \\
-      ca-certificates curl \\
- && curl -fsSL https://tailscale.com/install.sh | sh \\
- && rm -rf /var/lib/apt/lists/*
-RUN printf '%s\\n' \\
-${lines} \\
-      > /usr/local/bin/tailscale-up \\
- && chmod 755 /usr/local/bin/tailscale-up
-`;
   // The container, as a Service: it makes its tun device itself
   // (tailscaled --tun) — that, and nothing else.
   const service = defineService(routerName, {
-    image: `ofab-${routerName}-tailscale`,
-    cmd: ["/usr/local/bin/tailscale-up"],
-    build: { from: base, dockerfile },
+    ...(base === undefined
+      ? { image: TAILSCALE_IMAGE, cmd: ["/bin/sh", "-c", script.join("\n")] }
+      : builtImage(routerName, base, script)),
     securityEnable: ["TUN"],
   });
   return {

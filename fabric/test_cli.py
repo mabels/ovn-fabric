@@ -158,5 +158,55 @@ class IrApplyLastLineTest(unittest.TestCase):
         self.assertEqual(err.splitlines()[-1], "req=req-1 ir=deployed")
 
 
+class RouterosCommandTest(unittest.TestCase):
+    """`fabric routeros` asks no runtime, so a deployed host does not refuse it."""
+
+    def _run(self, *argv: str, nodes: str = "[]") -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as ir:
+            ir.write(f'{{"kind": "IrCollection", "collection": {nodes}}}')
+            ir.flush()
+            with (
+                mock.patch("sys.argv", ["fabric", "routeros", ir.name, *argv]),
+                mock.patch.object(cli, "_refuse_not_deployed", lambda: "not deployed"),
+                mock.patch.object(logconfig, "configure"),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(err),
+            ):
+                code = cli.main()
+        return code, out.getvalue(), err.getvalue()
+
+    def test_the_script_goes_to_stdout(self) -> None:
+        code, out, err = self._run()
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(out.startswith("# ovn-fabric RouterOS export"))
+
+    def test_what_cannot_be_mapped_is_a_warning_not_an_error(self) -> None:
+        service = (
+            '[{"id": "kernel.app.service:s", "kind": "kernel.app.service", '
+            '"key": {"name": "s"}, "data": {"host": "host:h", "up": ["true"]}}]'
+        )
+        code, out, err = self._run(nodes=service)
+        self.assertEqual(code, 0)
+        warning = "kernel.app.service:s: not mapped yet"
+        self.assertIn(f"warning: {warning}", err)
+        self.assertIn(f"#   - {warning}", out)
+
+    def test_the_action_picks_the_script(self) -> None:
+        for argv, title in (
+            ((), "RouterOS export"),
+            (("--action", "create"), "RouterOS export"),
+            (("--action", "delete"), "RouterOS removal"),
+        ):
+            code, out, _err = self._run(*argv)
+            self.assertEqual(code, 0)
+            self.assertTrue(out.startswith(f"# ovn-fabric {title}"), out)
+
+    def test_a_malformed_iface_is_an_error(self) -> None:
+        code, out, err = self._run("--iface", "eth0")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("expected FROM=TO", err)
+
+
 if __name__ == "__main__":
     unittest.main()
